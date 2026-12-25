@@ -15,129 +15,159 @@ pub enum Command {
     /// Run a program's `main` function.
     #[command(trailing_var_arg = true)]
     Run {
-        /// The root `.xur` file, a directory (runs `main.xur` inside it),
-        /// or `-` for stdin. Defaults to `main.xur` in the current directory.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
+        ///
+        /// Defaults to `main.xur` in the current directory.
         file: Option<PathBuf>,
-        /// Don't show the `?` locations an error passed through when it
-        /// reaches `main`.
+        /// Don't show the `?` locations an error passed through.
         #[arg(long)]
         no_trace: bool,
-        /// Print a line to stderr whenever the JIT compiles a function or leaves
-        /// one to the interpreter — a debugging view of the JIT's decisions.
-        /// Needs the `jit` feature; a no-op (with a note) in a build without it.
+        /// Show what the JIT compiles and what it leaves alone.
+        ///
+        /// Prints a line to stderr whenever the JIT compiles a function or leaves
+        /// one to the interpreter. Needs the `jit` feature: a build without it only
+        /// prints a note.
         #[arg(long)]
         jit_events: bool,
-        /// Type-check the program first, as `xur check` does, reporting
-        /// type errors as warnings; it still runs.
+        /// Type-check first, reporting type errors as warnings.
+        ///
+        /// The check is the one `xur check` does. The program still runs.
         #[arg(long)]
         checked: bool,
-        /// With `--checked`, also report what `xur check --strict` does.
+        /// With `--checked`, also report what is suspicious.
+        ///
+        /// The same as `xur check --strict` does.
         #[arg(long, requires = "checked")]
         strict: bool,
-        /// The function of the root file to run instead of `main`. It is
-        /// called without arguments.
+        /// The function to run instead of `main`.
+        ///
+        /// It is one of the root file, and is called without arguments.
         #[arg(long, value_name = "FN")]
         entry: Option<String>,
         /// Arguments passed to the program as `std::argv()`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Check a program's types without running it: values of the wrong
-    /// type where a type is written, unknown methods and fields, wrong
-    /// argument counts, and calls of values that aren't functions.
+    /// Check a program's types without running it.
+    ///
+    /// Reports values of the wrong type where a type is written, unknown methods
+    /// and fields, wrong argument counts, and calls of values that aren't
+    /// functions.
     Check {
-        /// The root `.xur` file, a directory (checks `main.xur` inside
-        /// it), or `-` for stdin. Defaults to `main.xur` in the current
-        /// directory.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
+        ///
+        /// Defaults to `main.xur` in the current directory.
         file: Option<PathBuf>,
-        /// Also report what is suspicious rather than sure to fail: a
-        /// variable without a written type given a value of a different
+        /// Also report what is suspicious rather than sure to fail.
+        ///
+        /// That is a variable without a written type given a value of a different
         /// type, and branches or list elements of different types.
         #[arg(long)]
         strict: bool,
     },
-    /// Start an interactive REPL (read-eval-print loop).
+    /// Start an interactive session (REPL).
     Repl,
-    /// Start the language server (LSP), communicating over stdio.
+    /// Start the language server (LSP).
+    ///
+    /// It communicates over stdio.
     Lsp {
-        /// Communicate over stdio, which is the only way it does: accepted
-        /// because editors pass it to every language server.
+        /// Communicate over stdio, as it always does.
+        ///
+        /// Accepted because editors pass it to every language server.
         #[arg(long)]
         stdio: bool,
     },
-    /// Inspect the output of individual compiler stages.
+    /// Show the output of a single compiler stage.
     #[command(subcommand)]
     Debug(DebugCommand),
-    /// Inject the xur-stub into a running process (Linux x86-64).
+    /// Run scripts inside a game or another process.
+    ///
+    /// The stub is a library that runs `.xur` scripts in the process that loads
+    /// it. These commands put it there.
     #[command(subcommand)]
     Stub(StubCommand),
 }
 
 #[derive(Debug, Subcommand)]
 pub enum StubCommand {
-    /// Inject `libxur_stub.so` into a running process and run a `.xur` script
-    /// inside it — the attach-time equivalent of `LD_PRELOAD` + `XUR_STUB_PATH`.
+    /// Run a script inside a running process.
+    ///
+    /// Injects `libxur_stub.so`, which does for a process that is already running
+    /// what `LD_PRELOAD` and `XUR_STUB_PATH` do for one being started. Linux
+    /// x86-64 only.
     Inject {
-        /// The `.xur` file (or a directory of `*.xur`) to run in the target.
+        /// The `.xur` file, or directory of them, to run in the process.
         script: PathBuf,
-        /// Target process by PID.
+        /// The process, by its ID.
         #[arg(long, conflicts_with = "name")]
         pid: Option<u32>,
-        /// Target process by executable name.
+        /// The process, by the name of its executable.
         #[arg(long, conflicts_with = "pid")]
         name: Option<String>,
-        /// Override the `libxur_stub.so` path instead of auto-resolving it.
+        /// The `libxur_stub.so` to use instead of the one found.
         #[arg(long)]
         stub: Option<PathBuf>,
-        /// Map the stub manually (manual ELF map) instead of the default OS
-        /// loader (`dlopen`). `dlopen` resolves IFUNC/versioned symbols and sets
-        /// up TLS via the target's own linker; the manual map does not set up
-        /// general-dynamic TLS, so it is unsuitable for TLS-using libraries
-        /// (e.g. Rust cdylibs). Manual map avoids registering the module with
-        /// the linker.
+        /// Map the stub without the system's loader (`dlopen`).
+        ///
+        /// The process's loader then doesn't know the library. `dlopen` resolves
+        /// IFUNC and versioned symbols and sets up thread-local storage; a manual map
+        /// does not set up general-dynamic TLS, so it doesn't suit a library that
+        /// uses it, such as a Rust cdylib.
         #[arg(long)]
         manual: bool,
     },
-    /// Print the resolved `libxur_stub.so` path.
+    /// Print the path of the `libxur_stub.so` in use.
     Path,
-    /// Generate a proxy library that a game loads in place of a real library it
-    /// depends on: it forwards the real library's exports to a renamed copy and
-    /// imports the stub so the OS loader auto-loads it (DLL/.so proxying). The
-    /// stub's ctor then runs a `.xur` script (via `XUR_STUB_PATH`, a `xur-script`
-    /// pointer file, or a `xur/` directory beside the game). The real library
-    /// may be a PE `.dll` or an ELF `.so`; the output matches its format.
+    /// Make a library that loads the stub in place of a game's own.
+    ///
+    /// The game loads this proxy instead of a real library it depends on. The
+    /// proxy forwards the real library's exports to a renamed copy, and imports
+    /// the stub so that the system loads it too. The real library may be a PE
+    /// `.dll` or an ELF `.so`; the proxy has the same format.
+    ///
+    /// The stub then runs the `.xur` script that `XUR_STUB_PATH` names, or
+    /// that a `xur-script` file or a `xur/` directory beside the game gives.
     GenerateProxy {
-        /// The real library to proxy. Its exports are forwarded and
-        /// its format/machine determine the generated proxy.
+        /// The real library to stand in for.
+        ///
+        /// Its exports are forwarded, and the proxy gets its format and machine.
         real: PathBuf,
-        /// Output path for the proxy, named like the library the game loads
-        /// (e.g. `dxgi.dll`).
+        /// Where to write the proxy, such as `dxgi.dll`.
+        ///
+        /// Name it like the library the game loads.
         #[arg(long)]
         out: PathBuf,
-        /// Module the forwarders point at — your renamed copy of the real
-        /// library (e.g. `dxgi_orig`), so the proxy does not forward to itself.
-        /// Defaults to the real library's name with `_orig` before its first
-        /// extension: `version.dll` -> `version_orig` (PE forwarders name no
-        /// extension), `libz.so.1` -> `libz_orig.so.1` (ELF).
+        /// The renamed real library to forward to, such as `dxgi_orig`.
+        ///
+        /// It has another name than the proxy, which would otherwise forward to
+        /// itself. Defaults to the real library's name with `_orig` before its first
+        /// extension: `version_orig` for `version.dll` (PE forwarders name no
+        /// extension), `libz_orig.so.1` for `libz.so.1`.
         #[arg(long)]
         forward_to: Option<String>,
-        /// Stub module to import / depend on so the loader auto-loads it.
+        /// The name of the stub to load.
+        ///
         /// Defaults to `xur_stub.dll` (PE) or `libxur_stub.so` (ELF).
         #[arg(long)]
         stub: Option<String>,
     },
-    /// Edit a game's own ELF library in place to add a `DT_NEEDED` on the stub,
-    /// so the OS loader auto-loads it when the game loads that library — no proxy
-    /// file needed (ELF only; like `patchelf --add-needed`). The stub's ctor then
-    /// runs a `.xur` script (via `XUR_STUB_PATH`, a `xur-script` pointer file, or
-    /// a `xur/` directory beside the game).
+    /// Make a game's own ELF library load the stub.
+    ///
+    /// Writes a copy of the library with a `DT_NEEDED` entry for the stub, as
+    /// `patchelf --add-needed` does, so the system loads the stub along with it.
+    /// No proxy is needed. ELF only.
+    ///
+    /// The stub then runs the `.xur` script that `XUR_STUB_PATH` names, or
+    /// that a `xur-script` file or a `xur/` directory beside the game gives.
     AddNeeded {
-        /// The game's ELF library (or executable) to edit.
+        /// The game's ELF library or executable to edit.
         real: PathBuf,
-        /// Output path for the edited library; swap it in for the original.
+        /// Where to write the edited copy, to swap in for the original.
         #[arg(long)]
         out: PathBuf,
-        /// Stub soname to depend on. Defaults to `libxur_stub.so`.
+        /// The name of the stub to load.
+        ///
+        /// Defaults to `libxur_stub.so`.
         #[arg(long)]
         stub: Option<String>,
     },
@@ -147,47 +177,81 @@ pub enum StubCommand {
 pub enum DebugCommand {
     /// Print the tokens the lexer produces for a source file.
     Tokens {
-        /// The `.xur` file to lex, a directory (`main.xur` inside it), or
-        /// `-` for stdin.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
         file: PathBuf,
     },
     /// Print the syntax tree the parser produces for a source file.
     Ast {
-        /// The `.xur` file to parse, a directory (`main.xur` inside it), or
-        /// `-` for stdin.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
         file: PathBuf,
     },
     /// Print what every name in a program resolves to, following imports.
     Resolve {
-        /// The root `.xur` file of the program, a directory (`main.xur`
-        /// inside it), or `-` for stdin.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
         file: PathBuf,
     },
     /// Print the bytecode of every function in a source file.
     Bytecode {
-        /// The root `.xur` file of the program, a directory (`main.xur`
-        /// inside it), or `-` for stdin.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
         file: PathBuf,
     },
-    /// Print every native module this build provides: its functions with
-    /// their parameters and return types, its types with their fields,
-    /// variants and methods, and the methods of the built-in types.
+    /// Print every native module of this build.
+    ///
+    /// Gives its functions with their parameters and return types, its types
+    /// with their fields, variants and methods, and the methods of the built-in
+    /// types.
     Api {
         /// Print it as JSON, for tools.
         #[arg(long)]
         json: bool,
     },
-    /// Print what the JIT would do with each function of a source file:
-    /// compile it, or leave it to the interpreter and why.
+    /// Print what the JIT would do with each function.
+    ///
+    /// It either compiles a function, or leaves it to the interpreter and says
+    /// why.
     Jit {
-        /// The root `.xur` file of the program, a directory (`main.xur`
-        /// inside it), or `-` for stdin.
+        /// The `.xur` file, a directory with a `main.xur`, or `-` for stdin.
         file: PathBuf,
-        /// Only the function known by this path, such as `main` or `Point::len`.
+        /// Only this function, such as `main` or `Point::len`.
         #[arg(long = "fn", value_name = "PATH")]
         function: Option<String>,
         /// Also compile each function and print the code generator's IR.
         #[arg(long)]
         ir: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Command, CommandFactory};
+
+    use super::Cli;
+
+    /// The summaries of `command`, its arguments and its subcommands that don't
+    /// fit on a line of `-h`, which shows a doc comment's first paragraph.
+    fn long_summaries(command: &Command, name: &str) -> Vec<String> {
+        const LONGEST: usize = 65;
+        let own = command.get_about().map(|about| (name.to_owned(), about));
+        let arguments = command.get_arguments().filter_map(|argument| {
+            Some((
+                format!("{name} {}", argument.get_id()),
+                argument.get_help()?,
+            ))
+        });
+        own.into_iter()
+            .chain(arguments)
+            .map(|(of, summary)| (of, summary.to_string()))
+            .filter(|(_, summary)| summary.chars().count() > LONGEST)
+            .map(|(of, summary)| format!("{of}: {summary}"))
+            .chain(command.get_subcommands().flat_map(|subcommand| {
+                long_summaries(subcommand, &format!("{name} {}", subcommand.get_name()))
+            }))
+            .collect()
+    }
+
+    #[test]
+    fn every_summary_fits_on_a_line() {
+        let long = long_summaries(&Cli::command(), "xur");
+        assert!(long.is_empty(), "{}", long.join("\n"));
+    }
 }
