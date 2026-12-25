@@ -101,9 +101,9 @@ impl MapOverlay {
         // means the first real call resolves it.
         match bindings::warm() {
             Ok(()) => {}
-            Err(e) => { log::info(fmt::format("map bindings warm error: {}", e)); }
+            Err(e) => { log::info("map bindings warm error: {}", e); }
         }
-        log::info(fmt::format("  NMapScreen.get_Instance @ {}", get_instance.address()));
+        log::info("  NMapScreen.get_Instance @ {}", get_instance.address());
         Ok(MapOverlay {
             get_instance: get_instance,
             get_is_open: get_is_open,
@@ -167,7 +167,7 @@ impl MapOverlay {
         }
         match self.build_labels(design_width, rooms_ahead, run, fc) {
             Ok(built) => { buf.set(built); }
-            Err(e) => { log::info(fmt::format("map-label build error: {}", e)); }
+            Err(e) => { log::info("map-label build error: {}", e); }
         }
     }
 
@@ -292,7 +292,7 @@ impl MapOverlay {
             None => unknown::no_rolls(),
         };
         let found = ahead::walk(self.rooms_from(travelable)?, start, rolls, rooms_ahead);
-        log::info(fmt::format("map forecast: {} rooms from {} travelable points", found.len(), travelable.len()));
+        log::info("map forecast: {} rooms from {} travelable points", found.len(), travelable.len());
         self.walked_from.set(source);
         self.positions.set(found);
         Ok(found)
@@ -338,7 +338,7 @@ impl MapOverlay {
         match self.find_container(screen, "Points", 0) {
             Some(p) => {
                 self.points.set(p);
-                log::info(fmt::format("map labels: Points container found @ {}", p.address()));
+                log::info("map labels: Points container found @ {}", p.address());
                 Some(p)
             }
             None => {

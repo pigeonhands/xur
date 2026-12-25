@@ -216,7 +216,7 @@ impl GameState {
 
         log::info("resolving GameState...");
         let get_rm_instance = rt.method(asm, rm_t, "get_Instance")?;
-        log::info(fmt::format("  get_Instance @ {}", get_rm_instance.address()));
+        log::info("  get_Instance @ {}", get_rm_instance.address());
         let get_state = rt.method(asm, rm_t, "get_State")?;
         let get_players = rt.method(asm, rs_t, "get_Players")?;
         let get_combat_state = rt.method(asm, player_t, "get_PlayerCombatState")?;
@@ -363,7 +363,7 @@ impl Combat {
         // normally (valid result, not "killed").
         if let Some(lh) = ready_to_hook(self.lose_hp_raw, self.lose_hp_hooked) {
             let prologue = disasm_prologue(lh);
-            log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
+            log::info("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue);
             godot::dispatch(|| {
                 lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, dry_run| {
                     if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), dry_run) }
@@ -374,7 +374,7 @@ impl Combat {
 
         if let Some(db) = ready_to_hook(self.damage_block_raw, self.damage_block_hooked) {
             let prologue = disasm_prologue(db);
-            log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
+            log::info("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue);
             godot::dispatch(|| {
                 db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, props, dry_run| {
                     if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), props, dry_run) }
@@ -385,7 +385,7 @@ impl Combat {
 
         if let Some(ck) = ready_to_hook(self.check_raw, self.check_hooked) {
             let prologue = disasm_prologue(ck);
-            log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
+            log::info("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue);
             let auto_draw = state.auto_draw;
             let current_player = state.player;
             let draw_cmd = self.draw_card_cmd;
@@ -412,7 +412,7 @@ impl Combat {
                             let in_hand = match Combat::pile_count(get_hand.call_ptr(pcs)) { Ok(n) => n, Err(_) => return };
                             let missing = get_max_hand.call() - in_hand;
                             if missing > 0 {
-                                log::info(fmt::format("auto-draw: fill hand, drawing {}", missing));
+                                log::info("auto-draw: fill hand, drawing {}", missing);
                                 draw_many(draw_task, run_safely, player, missing);
                             }
                         });
@@ -430,7 +430,7 @@ impl Combat {
         // taken from the hook's `this`, so the hook needs no argument marshalling.
         if let Some(re) = ready_to_hook(self.reset_energy_raw, self.reset_energy_hooked) {
             let prologue = disasm_prologue(re);
-            log::info(fmt::format("refill: hooking ResetEnergy at 0x{:x} insns=[{}]", re.address(), prologue));
+            log::info("refill: hooking ResetEnergy at 0x{:x} insns=[{}]", re.address(), prologue);
             let refill = state.refill_energy;
             let current_player = state.player;
             let get_pcs = self.get_player_combat_state;
@@ -624,7 +624,7 @@ impl EnemyStrike {
         godot::dispatch(|| {
             if player_creature.is_null() { return; }
             match self.strike(player_creature, amount) {
-                Some(()) => { log::info(fmt::format("strike: hit all enemies for {}", amount)); }
+                Some(()) => { log::info("strike: hit all enemies for {}", amount); }
                 None => { log::info("strike: no combat state / command (not in combat?)"); }
             }
         });

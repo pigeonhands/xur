@@ -149,7 +149,7 @@ pub fn process_pending_portraits(ctx: gui::Ctx, state: proxies::UiState) {
                     state.cache_portrait(p.id, id, p.width, p.height);
                 }
                 Err(e) => {
-                    log::info(fmt::format("portrait upload err: {}", e));
+                    log::info("portrait upload err: {}", e);
                 }
             }
             i += 1;
@@ -297,7 +297,7 @@ pub fn process_pending_relic_icons(ctx: gui::Ctx, state: proxies::UiState) {
                     state.cache_relic_icon(p.id, tex_id, p.width, p.height);
                 }
                 Err(e) => {
-                    log::info(fmt::format("relic icon upload err: {}", e));
+                    log::info("relic icon upload err: {}", e);
                 }
             }
             i += 1;
@@ -354,9 +354,9 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
                         state.relic_descs.insert(r.id, r.desc);
                     }
                     state.relic_catalog.set(relics);
-                    log::info(fmt::format("catalog: {} relics", relics.len()));
+                    log::info("catalog: {} relics", relics.len());
                     let r0 = relics[0];
-                    log::info(fmt::format("sample relic desc: id={} desc=\"{}\"", r0.id, r0.desc));
+                    log::info("sample relic desc: id={} desc=\"{}\"", r0.id, r0.desc);
                 }
             });
         }

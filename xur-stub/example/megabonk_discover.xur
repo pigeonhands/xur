@@ -6,35 +6,34 @@
 //
 //     xur run xur-stub/example/megabonk_discover.xur
 
-use std::fmt;
 use std::io;
 use std::re::dotnet::il2cpp;
 
 fn dump(game: il2cpp::Game, full_name: str) {
     match game.find_type(full_name) {
         Ok(ty) => {
-            io::println(fmt::format("=== {} (ns: {}, image: {}) ===",
-                ty.full_name(), ty.namespace(), ty.image_name()));
+            io::println("=== {} (ns: {}, image: {}) ===",
+                ty.full_name(), ty.namespace(), ty.image_name());
             let base = ty.base_type_name();
             match base {
-                Some(b) => io::println(fmt::format("  base: {}", b)),
+                Some(b) => io::println("  base: {}", b),
                 None => {}
             }
             io::println("  fields:");
             for f in ty.fields() {
                 let tag = if f.is_static() { " (static)" } else { "" };
-                io::println(fmt::format("    {}: {}{}", f.name(), f.type_name(), tag));
+                io::println("    {}: {}{}", f.name(), f.type_name(), tag);
             }
             io::println("  methods:");
             for m in ty.methods() {
                 let tag = if m.is_static() { " (static)" } else { "" };
-                io::println(fmt::format("    {} {}({}){}", m.return_type(), m.name(),
-                    m.parameter_type_names().join(", "), tag));
+                io::println("    {} {}({}){}", m.return_type(), m.name(),
+                    m.parameter_type_names().join(", "), tag);
             }
             io::println("");
         }
         Err(e) => {
-            io::println(fmt::format("NOT FOUND: {}", full_name));
+            io::println("NOT FOUND: {}", full_name);
         }
     }
 }
@@ -59,7 +58,7 @@ fn main() {
         if name.contains("<>") { continue; }
         if name.contains("<Module>") { continue; }
 
-        io::println(fmt::format("{}  (ns: {})", name, ty.namespace()));
+        io::println("{}  (ns: {})", name, ty.namespace());
     }
 
     io::println("");

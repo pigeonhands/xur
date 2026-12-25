@@ -180,14 +180,14 @@ impl RunForecast {
             treasure_fields: match treasure_fields(rt) {
                 Ok(fields) => Some(fields),
                 Err(e) => {
-                    log::info(fmt::format("forecast: treasure not available: {}", e));
+                    log::info("forecast: treasure not available: {}", e);
                     None
                 }
             },
             unknown_reader: match unknown::UnknownReader::init(rt) {
                 Ok(reader) => Some(reader),
                 Err(e) => {
-                    log::info(fmt::format("forecast: ? rooms not available: {}", e));
+                    log::info("forecast: ? rooms not available: {}", e);
                     None
                 }
             },
@@ -205,7 +205,7 @@ impl RunForecast {
         match reader.read(state) {
             Ok(rolls) => Some(rolls),
             Err(e) => {
-                log::info(fmt::format("forecast: ? rooms: {}", e));
+                log::info("forecast: ? rooms: {}", e);
                 None
             }
         }
@@ -313,8 +313,8 @@ impl RunForecast {
         let fields = self.fields_of(request.kind);
         let visited = match rooms.read_i32(fields.visited) { Ok(n) => n, Err(_) => return };
         match rooms.write_i32(fields.visited, visited + request.steps) {
-            Ok(()) => { log::info(fmt::format("forecast: cursor {} -> {}", visited, visited + request.steps)); }
-            Err(e) => { log::info(fmt::format("forecast: set_next error: {}", e)); }
+            Ok(()) => { log::info("forecast: cursor {} -> {}", visited, visited + request.steps); }
+            Err(e) => { log::info("forecast: set_next error: {}", e); }
         }
     }
 

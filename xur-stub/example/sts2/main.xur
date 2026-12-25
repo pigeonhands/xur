@@ -17,7 +17,6 @@ use std::stub::godot;
 use std::stub::coreclr;
 use std::cell;
 use std::log;
-use std::fmt;
 
 use ::proxies::{self, Tab};
 use ::ui as draw;
@@ -45,27 +44,27 @@ impl Trainer {
         // stay empty.
         match coreclr::warm_enumerate() {
             Ok(()) => {}
-            Err(e) => { log::info(fmt::format("warm_enumerate error: {}", e)); }
+            Err(e) => { log::info("warm_enumerate error: {}", e); }
         }
         let cards = match proxies::CardHelper::init(rt) {
             Ok(c) => Some(c),
-            Err(e) => { log::info(fmt::format("CardHelper init error: {}", e)); None }
+            Err(e) => { log::info("CardHelper init error: {}", e); None }
         };
         let card_catalog = match catalog::CardCatalog::init(rt) {
             Ok(c) => Some(c),
-            Err(e) => { log::info(fmt::format("CardCatalog init error: {}", e)); None }
+            Err(e) => { log::info("CardCatalog init error: {}", e); None }
         };
         let relics = match proxies::RelicHelper::init(rt) {
             Ok(r) => Some(r),
-            Err(e) => { log::info(fmt::format("RelicHelper init error: {}", e)); None }
+            Err(e) => { log::info("RelicHelper init error: {}", e); None }
         };
         let relic_catalog = match catalog::RelicCatalog::init(rt) {
             Ok(r) => Some(r),
-            Err(e) => { log::info(fmt::format("RelicCatalog init error: {}", e)); None }
+            Err(e) => { log::info("RelicCatalog init error: {}", e); None }
         };
         let strike = match proxies::EnemyStrike::init(rt) {
             Ok(s) => Some(s),
-            Err(e) => { log::info(fmt::format("EnemyStrike init error: {}", e)); None }
+            Err(e) => { log::info("EnemyStrike init error: {}", e); None }
         };
         Ok(Trainer {
             game: game, combat: combat, cards: cards, catalog: card_catalog,
@@ -87,7 +86,7 @@ fn stub_main() {
     let rt = match godot::init(9) {
         Ok(r) => r,
         Err(e) => {
-            log::info(fmt::format("CLR init failed: {}", e));
+            log::info("CLR init failed: {}", e);
             return;
         }
     };
@@ -192,7 +191,7 @@ fn stub_main() {
             match Trainer::init(rt, state) {
                 Ok(t) => { trainer = Some(t); }
                 Err(e) => {
-                    log::info(fmt::format("trainer init error: {}", e));
+                    log::info("trainer init error: {}", e);
                     init_error = Some(e);
                 }
             }
@@ -205,13 +204,13 @@ fn stub_main() {
         if map_overlay.get().is_none() {
             match map::MapOverlay::init(rt) {
                 Ok(m) => { map_overlay.set(Some(m)); }
-                Err(e) => { log::info(fmt::format("MapOverlay init error: {}", e)); }
+                Err(e) => { log::info("MapOverlay init error: {}", e); }
             }
         }
         if run_forecast.get().is_none() {
             match forecast::RunForecast::init(rt) {
                 Ok(f) => { run_forecast.set(Some(f)); }
-                Err(e) => { log::info(fmt::format("RunForecast init error: {}", e)); }
+                Err(e) => { log::info("RunForecast init error: {}", e); }
             }
         }
 

@@ -10,7 +10,6 @@
 use std::stub::coreclr;
 use std::stub::godot;
 use std::log;
-use std::fmt;
 
 use ::proxies;
 
@@ -32,7 +31,7 @@ fn enumerate(obj: coreclr::ManagedObject) -> [coreclr::ManagedObject] {
     match coreclr::enumerate(obj) {
         Ok(items) => items,
         Err(e) => {
-            log::info(fmt::format("enumerate error: {}", e));
+            log::info("enumerate error: {}", e);
             []
         }
     }
@@ -133,7 +132,7 @@ pub fn seed_preload(cat: CardCatalog, state: proxies::UiState) {
         let cards = cat.all_cards();
         let n = cards.len();
         state.set_card_preload_queue(cards);
-        log::info(fmt::format("card catalog: {} portraits to preload", n));
+        log::info("card catalog: {} portraits to preload", n);
     });
 }
 

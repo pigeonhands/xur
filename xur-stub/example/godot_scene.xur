@@ -84,7 +84,7 @@ fn stub_main() {
     let rt = match godot::init(9) {
         Ok(r) => r,
         Err(e) => {
-            log::info(fmt::format("CLR init failed: {}", e));
+            log::info("CLR init failed: {}", e);
             return;
         }
     };
@@ -105,7 +105,7 @@ fn stub_main() {
                 Ok(root) => snapshot = Some(capture_node(root, 0)),
                 Err(e) => {
                     if fc % 300 == 0 {
-                        log::info(fmt::format("root() failed: {}", e));
+                        log::info("root() failed: {}", e);
                     }
                 }
             }

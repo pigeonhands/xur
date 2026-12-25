@@ -3,7 +3,6 @@
 //
 //     xur run xur-stub/example/sts2_discover.xur
 
-use std::fmt;
 use std::io;
 use std::re::dotnet;
 
@@ -11,13 +10,13 @@ fn dump_type(module: dotnet::Module, full_name: str) {
     let ty = match module.find_type_by_full_name(full_name) {
         Some(ty) => ty,
         None => {
-            io::println(fmt::format("NOT FOUND: {}", full_name));
+            io::println("NOT FOUND: {}", full_name);
             return;
         }
     };
-    io::println(fmt::format("=== {} ===", ty.full_name()));
+    io::println("=== {} ===", ty.full_name());
     match ty.base_type() {
-        Some(base) => io::println(fmt::format("  base: {}", base)),
+        Some(base) => io::println("  base: {}", base),
         None => {}
     }
     io::println("  fields:");
@@ -38,7 +37,7 @@ fn main() -> Result<()> {
     let path = "/games/SteamLibrary/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/sts2.dll";
     let data = std::fs::read(path)?;
     let module = dotnet::parse(data)?;
-    io::println(fmt::format("Loaded {} ({} types)", module.name(), module.all_types().len()));
+    io::println("Loaded {} ({} types)", module.name(), module.all_types().len());
     io::println("");
 
     let targets = [
