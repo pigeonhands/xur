@@ -98,6 +98,18 @@ enlarges). Fails with
 if
 .I factor
 is not a finite positive number.
+.TP
+.B set_input_blocking(enabled: bool) -> Result<(), EguiError>
+Whether input the overlay's windows want is kept from the game; it is by
+default. That is a click, drag or scroll on a window, and what is typed
+while a widget has the keyboard. Turn it off for a game that has trouble
+with it, before
+.BR init() ,
+and none of the game's input is hooked.
+Fails with
+.B EguiError::AlreadyInitialized
+after
+.BR init() .
 .SH EXAMPLES
 .nf
 use std::stub::overlay::egui;

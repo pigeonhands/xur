@@ -17,6 +17,9 @@ use std::gui;
 use std::stub::overlay::egui;
 
 fn ctor() {
+    // Clicks and typing on the windows are kept from the game. If a game has
+    // trouble with that, turn it off here, before `init`:
+    // egui::set_input_blocking(false);
     egui::init();
 }
 

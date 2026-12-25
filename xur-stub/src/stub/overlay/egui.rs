@@ -17,6 +17,7 @@ use crate::stub::panel_settings;
 enum EguiError {
     InvalidScale,
     NotInitialized,
+    AlreadyInitialized,
 }
 
 /// The overlay's frames, from its render thread to the script's draw loop.
@@ -25,17 +26,27 @@ static BRIDGE: FrameBridge<egui::Context> = FrameBridge::new();
 /// Whether `init` has hooked the overlay's frames up to [`BRIDGE`].
 static INITIALISED: AtomicBool = AtomicBool::new(false);
 
+/// Whether `init` has the overlay keep the input its windows want from the
+/// game.
+static INPUT_BLOCKING: AtomicBool = AtomicBool::new(true);
+
 fn init_early() {
     if INITIALISED.swap(true, Ordering::SeqCst) {
         return;
     }
     tracing::info!("overlay::egui: init_early called");
 
-    let overlay = match runga::init() {
+    let mut options = runga::Options::default();
+    if !INPUT_BLOCKING.load(Ordering::SeqCst) {
+        options = options.without_input_blocking();
+    }
+    let overlay = match runga::init_with_options(options) {
         Ok(overlay) => overlay,
         Err(e) => {
             INITIALISED.store(false, Ordering::SeqCst);
-            crate::log_error(format_args!("overlay::egui: runga::init failed: {e}"));
+            crate::log_error(format_args!(
+                "overlay::egui: starting the overlay failed: {e}"
+            ));
             return;
         }
     };
@@ -67,6 +78,19 @@ pub(crate) fn register(registry: &Registry) {
                 let scale = panel_settings::scale(factor).ok_or(EguiError::InvalidScale)?;
                 let overlay = runga::overlay().ok_or(EguiError::NotInitialized)?;
                 overlay.set_scale(scale);
+                Ok(())
+            },
+        );
+
+        m.named_function(
+            "set_input_blocking",
+            &["enabled"],
+            |enabled: bool| -> Result<(), EguiError> {
+                // The game's input is hooked, or not, as the overlay starts.
+                if INITIALISED.load(Ordering::SeqCst) {
+                    return Err(EguiError::AlreadyInitialized);
+                }
+                INPUT_BLOCKING.store(enabled, Ordering::SeqCst);
                 Ok(())
             },
         );

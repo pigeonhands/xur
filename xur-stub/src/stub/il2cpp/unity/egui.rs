@@ -91,6 +91,10 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
+        m.named_function("set_input_blocking", &["enabled"], |enabled: bool| {
+            hao_egui::set_input_blocking(enabled);
+        });
+
         m.named_function(
             "register_texture",
             &["obj"],

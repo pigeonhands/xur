@@ -15,6 +15,9 @@ use std::stub::il2cpp::unity::time;
 
 fn ctor() {
     log::subscriber().to_file("/tmp/egui_overlay.log").with_max_level(log::Level::Debug).init();
+    // Clicks and typing on the windows are kept from the game. If a game has
+    // trouble with that, turn it off here, before `init`:
+    // egui::set_input_blocking(false);
     egui::init();
 }
 

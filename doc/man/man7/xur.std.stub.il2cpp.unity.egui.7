@@ -107,6 +107,19 @@ if
 .I factor
 is not a finite positive number.
 .TP
+.B set_input_blocking(enabled: bool) -> ()
+Whether input the overlay's windows want is kept from the game; it is by
+default. That is a click, drag or scroll on a window, and what is typed
+while a widget has the keyboard. Turn it off for a game that has trouble
+with it, before
+.BR init() ,
+and none of the game's input is hooked.
+Called later, it takes effect in the next frame.
+.B Ctx.key()
+sees every key either way. Modifier keys, gamepads, the position of the
+mouse, and what a game reads from the system without going through Unity
+always reach it.
+.TP
 .B register_texture(obj: Object) -> Result<Texture, str>
 Register a Unity texture object (e.g. a
 .B Texture2D
