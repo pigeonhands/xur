@@ -215,7 +215,7 @@ pub(super) fn convert_scalar<S: ScalarSink>(
         ($ty:ty) => {{
             let wide = match value {
                 Value::Int(i) => i.to_i128(),
-                Value::Ptr(p) => *p as i128,
+                Value::Ptr(p) => p.address as i128,
                 Value::Adt(adt) if adt.fields.is_empty() => match cx.repr_value(adt.ctor) {
                     Some(repr) => i128::from(repr),
                     None => return Err(mismatch(shape, value)),

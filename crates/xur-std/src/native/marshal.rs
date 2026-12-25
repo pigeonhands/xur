@@ -111,7 +111,7 @@ fn to_native<'call>(
         }
         Value::Int(number) => int_to_native(number.to_i128(), declared.unwrap_or(&ffi::Type::I64))?,
         Value::Bytes(buffer) => ffi::Value::Ptr(buffers.bytes_pointer(buffer)),
-        Value::Ptr(address) => ffi::Value::Ptr(*address as usize as *mut c_void),
+        Value::Ptr(pointer) => ffi::Value::Ptr(pointer.address as usize as *mut c_void),
         Value::Native(object) => {
             let structure = object.with(|value: &StructValue| ffi::Value::Struct(value.0.clone()));
             // The caller holds the callback in its arguments for the call.
@@ -143,7 +143,7 @@ fn from_native(cx: &dyn ConvertCx, value: ffi::Value, as_bool: bool) -> RunResul
     }
     Ok(match value {
         ffi::Value::Void => Value::Unit,
-        ffi::Value::Ptr(pointer) => Value::Ptr(pointer as usize as u64),
+        ffi::Value::Ptr(pointer) => Value::ptr(pointer as usize as u64),
         // Kept unsigned: `as_i64` would show the top half as negative.
         ffi::Value::U64(number) => Value::Int(IntValue::from(number)),
         ffi::Value::Struct(value) => StructValue(value).into_xur_value(cx)?,

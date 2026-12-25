@@ -24,7 +24,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
             let base = match rest.first() {
                 None => 0,
                 Some(Value::Int(offset)) => offset.to_i64().unwrap_or(0).max(0) as u64,
-                Some(Value::Ptr(addr)) => *addr,
+                Some(Value::Ptr(pointer)) => pointer.address,
                 Some(_) => return Err(usage()),
             };
             let limit = match rest.get(1) {

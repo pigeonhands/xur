@@ -19,7 +19,7 @@ impl FromValue for Address {
     }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         let address = match value {
-            Value::Ptr(address) => usize::try_from(*address).ok(),
+            Value::Ptr(address) => usize::try_from(address.address).ok(),
             Value::Int(address) => address.to_usize(),
             _ => return Err(RuntimeError::new("expected an address (an int or a ptr)")),
         };

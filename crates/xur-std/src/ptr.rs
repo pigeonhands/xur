@@ -9,7 +9,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_function_sig(
             "null",
             RawSig::new().returns(TypeDesc::PTR).lsp(XurType::PTR),
-            |_cx, _args| Ok(Value::Ptr(0)),
+            |_cx, _args| Ok(Value::ptr(0)),
         )
         .raw_function_sig(
             "from_int",
@@ -21,7 +21,7 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Int(addr)] = args else {
                     return Err(RuntimeError::new("`from_int` takes an integer"));
                 };
-                Ok(Value::Ptr(addr.to_u64().ok_or_else(|| {
+                Ok(Value::ptr(addr.to_u64().ok_or_else(|| {
                     RuntimeError::new(format!("`from_int`: {} does not fit in u64", addr))
                 })?))
             },
@@ -35,7 +35,7 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Ptr(addr)] = args else {
                     return Err(RuntimeError::new("`to_int` takes a pointer"));
                 };
-                Ok(Value::Int((*addr).into()))
+                Ok(Value::Int(addr.address.into()))
             },
         )
         .raw_method_sig(
@@ -45,7 +45,7 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Ptr(addr)] = args else {
                     return Err(RuntimeError::new("`is_null` takes a pointer"));
                 };
-                Ok(Value::Bool(*addr == 0))
+                Ok(Value::Bool(addr.address == 0))
             },
         )
         .raw_method_sig(
@@ -58,7 +58,9 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Ptr(addr), Value::Int(n)] = args else {
                     return Err(RuntimeError::new("`offset` takes an integer"));
                 };
-                Ok(Value::Ptr(addr.wrapping_add(n.to_i128() as u64)))
+                Ok(Value::Ptr(
+                    addr.at(addr.address.wrapping_add(n.to_i128() as u64)),
+                ))
             },
         )
         .raw_method_sig(
@@ -68,7 +70,7 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Ptr(addr)] = args else {
                     return Err(RuntimeError::new("`to_hex` takes a pointer"));
                 };
-                Ok(Value::str(&format!("0x{addr:x}")))
+                Ok(Value::str(&format!("0x{:x}", addr.address)))
             },
         );
 }

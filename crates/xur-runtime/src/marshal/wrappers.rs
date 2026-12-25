@@ -92,7 +92,7 @@ impl IntoXurValue for XurBytes {
 
 /// A raw pointer address, extracted from `Value::Ptr`.
 ///
-/// `Value::Ptr` holds a bare `u64` with no `Facet` type, so it can't be a typed
+/// `Value::Ptr` holds a pointer with no `Facet` type, so it can't be a typed
 /// arg via the blanket impl; this wrapper lets `.function`/`.method` take a
 /// pointer directly (e.g. `|p: XurPtr|`) instead of hand-matching in a
 /// `raw_function`.
@@ -105,7 +105,7 @@ impl FromValue for XurPtr {
     }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
-            Value::Ptr(addr) => Ok(XurPtr(*addr)),
+            Value::Ptr(pointer) => Ok(XurPtr(pointer.address)),
             _ => Err(type_error("expected a pointer")),
         }
     }
@@ -116,7 +116,7 @@ impl IntoXurValue for XurPtr {
         TypeDesc::Name("ptr")
     }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
-        Ok(Value::Ptr(self.0))
+        Ok(Value::ptr(self.0))
     }
 }
 

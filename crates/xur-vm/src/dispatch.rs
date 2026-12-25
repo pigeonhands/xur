@@ -22,12 +22,13 @@ impl Interp<'_> {
             Value::Closure(closure) => self.call_closure(closure, args),
             Value::Ctor(ctor) => self.construct(*ctor, args),
             Value::NativeFn(id) => self.call_native(*id, args, type_args, span),
-            Value::Ptr(addr) => {
-                if *addr == 0 {
+            Value::Ptr(pointer) => {
+                let addr = pointer.address;
+                if addr == 0 {
                     return Err(RuntimeError::new("cannot call null pointer"));
                 }
                 // A function pointer is pointer-sized, which isn't 64 bits everywhere.
-                let addr = usize::try_from(*addr).map_err(|_| {
+                let addr = usize::try_from(addr).map_err(|_| {
                     RuntimeError::new(format!("{addr:#x} is not an address on this platform"))
                 })?;
                 match args.len() {
@@ -38,7 +39,7 @@ impl Interp<'_> {
                     1 => {
                         let arg = match &args[0] {
                             Value::Int(n) => n.to_i128() as u64,
-                            Value::Ptr(p) => *p,
+                            Value::Ptr(p) => p.address,
                             _ => {
                                 return Err(RuntimeError::new(
                                     "function pointer arguments must be integers or pointers",

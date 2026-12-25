@@ -499,7 +499,7 @@ pub use Option::None;
         let int = |i: i64| Value::Int(IntValue::I64(i));
         assert_eq!(from_value::<i64>(&cx, &int(-7)), Ok(-7));
         assert_eq!(from_value::<u8>(&cx, &int(200)), Ok(200u8));
-        assert_eq!(from_value::<usize>(&cx, &Value::Ptr(16)), Ok(16usize));
+        assert_eq!(from_value::<usize>(&cx, &Value::ptr(16)), Ok(16usize));
         assert_eq!(
             from_value::<u32>(&cx, &Value::Int(IntValue::U8(3))),
             Ok(3u32)

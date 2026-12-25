@@ -122,7 +122,7 @@ fn to_script(cx: &dyn ConvertCx, argument: ffi::Value, shown: Shown) -> RunResul
         ffi::Value::U64(number) => Value::Int(IntValue::U64(number)),
         ffi::Value::F32(number) => Value::Float(FloatValue::from(number)),
         ffi::Value::F64(number) => Value::Float(FloatValue::from(number)),
-        ffi::Value::Ptr(pointer) => Value::Ptr(pointer as usize as u64),
+        ffi::Value::Ptr(pointer) => Value::ptr(pointer as usize as u64),
         ffi::Value::Struct(value) => StructValue(value).into_xur_value(cx)?,
         other => {
             return Err(RuntimeError::new(format!(

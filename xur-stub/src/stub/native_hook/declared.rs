@@ -141,7 +141,7 @@ impl Param {
             }
             (Conversion::Float, Value::F32(x)) => XurValue::Float(FloatValue::F32(*x)),
             (Conversion::Float, Value::F64(x)) => XurValue::Float(FloatValue::F64(*x)),
-            (Conversion::Pointer, Value::Ptr(p)) => XurValue::Ptr(*p as usize as u64),
+            (Conversion::Pointer, Value::Ptr(p)) => XurValue::ptr(*p as usize as u64),
             (Conversion::Value(value_type), value) => {
                 let mut bytes = vec![0u8; self.native.size()];
                 // SAFETY: `bytes` has room for the param's native type, which
@@ -178,7 +178,9 @@ impl Param {
                 Type::F32 => Value::F32(n.to_i128() as f32),
                 _ => Value::F64(n.to_i128() as f64),
             },
-            (Conversion::Pointer, XurValue::Ptr(p)) => Value::Ptr(*p as usize as *mut c_void),
+            (Conversion::Pointer, XurValue::Ptr(p)) => {
+                Value::Ptr(p.address as usize as *mut c_void)
+            }
             (Conversion::Pointer, XurValue::Int(n)) => {
                 Value::Ptr(n.to_i128() as usize as *mut c_void)
             }

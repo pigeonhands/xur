@@ -11,6 +11,7 @@ mod equality;
 mod map_key;
 mod native;
 mod number;
+mod pointer;
 
 use crate::{RunResult, RuntimeError, RuntimeErrorKind};
 use std::any::Any;
@@ -25,6 +26,7 @@ use xur_resolve::{DefId, NativeFnId, RtType};
 pub use map_key::MapKey;
 pub use native::{NativeEnum, NativeObject, Record};
 pub use number::{FloatValue, IntValue};
+pub use pointer::{Pointee, Pointer};
 
 /// Locks `mutex`. A panic while it was held doesn't stop the program from
 /// using the value, as Xur values have no invariants a panic could break.
@@ -71,8 +73,8 @@ pub enum Value {
     Map(Arc<DashMap<MapKey, Value>>),
     /// A byte buffer, shared and mutable like a list (Python's `bytearray`).
     Bytes(Arc<Mutex<Vec<u8>>>),
-    /// A raw pointer (address), for memory-level operations.
-    Ptr(u64),
+    /// A raw pointer, for memory-level operations.
+    Ptr(Pointer),
     /// An instance of a struct or enum variant defined in Xur.
     Adt(Arc<Adt>),
     /// A value of a registered Rust type, held as the Rust value itself.
@@ -319,6 +321,11 @@ pub struct Range {
 }
 
 impl Value {
+    /// The pointer to `address`, with nothing known of what is there.
+    pub fn ptr(address: u64) -> Self {
+        Self::Ptr(Pointer::untyped(address))
+    }
+
     /// Convenience: `Value::int(42)` creates `Value::Int(IntValue::I64(42))`.
     pub fn int(v: i64) -> Self {
         Self::Int(IntValue::I64(v))

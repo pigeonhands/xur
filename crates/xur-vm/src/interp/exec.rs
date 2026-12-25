@@ -537,13 +537,13 @@ impl Interp<'_> {
                 }
             }
             InstKind::Deref { dst, ptr } => {
-                let Value::Ptr(addr) = frame.get(*ptr) else {
+                let Value::Ptr(pointer) = frame.get(*ptr) else {
                     return Err(RuntimeError::new(format!(
                         "cannot dereference {}",
                         frame.get(*ptr).kind()
                     )));
                 };
-                frame.set(*dst, Value::Int((*addr).into()));
+                frame.set(*dst, Value::Int(pointer.address.into()));
             }
             InstKind::Error { message } => return Err(RuntimeError::new(message.clone())),
             // The hot kinds are handled inline by `exec` and never delegate here.

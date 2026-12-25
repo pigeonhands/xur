@@ -115,7 +115,7 @@ pub(crate) fn register(registry: &Registry) {
                     let s = size
                         .to_usize()
                         .ok_or_else(|| err("text_size out of range"))?;
-                    (v, *base, s)
+                    (v, base.address, s)
                 }
                 _ => {
                     return Err(err(
@@ -157,7 +157,7 @@ pub(crate) fn register(registry: &Registry) {
             let (version_int, gnames_ptr, gobjects_ptr) = match args {
                 [Value::Int(v), Value::Ptr(gn), Value::Ptr(go)] => {
                     let v = v.to_i64().ok_or_else(|| err("version out of range"))?;
-                    (v, *gn, *go)
+                    (v, gn.address, go.address)
                 }
                 _ => {
                     return Err(err(

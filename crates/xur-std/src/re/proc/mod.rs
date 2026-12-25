@@ -345,7 +345,7 @@ fn region_record(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value
         None => Value::adt(lang.none, Vec::new()),
     };
     let fields = [
-        ("base", Value::Ptr(region.base.get() as u64)),
+        ("base", Value::ptr(region.base.get() as u64)),
         ("size", Value::Int((region.size as u64).into())),
         ("protection", Value::int(region.protection.bits().into())),
         ("kind", to_value(cx, &region.kind)?),
@@ -368,7 +368,7 @@ fn module_record(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value
     let fields = [
         ("name", Value::str(&module.name.to_string_lossy())),
         ("path", Value::str(&module.path.display().to_string())),
-        ("base", Value::Ptr(module.base.get() as u64)),
+        ("base", Value::ptr(module.base.get() as u64)),
         ("size", Value::Int((module.size as u64).into())),
     ];
     let record = Record {

@@ -127,7 +127,7 @@ impl xur_runtime::marshal::IntoXurValue for FieldValue {
             FieldValue::Signed(number) => Value::Int(number.into()),
             FieldValue::Unsigned(number) => Value::Int(number.into()),
             FieldValue::Float(number) => Value::Float(number.into()),
-            FieldValue::Pointer(address) => Value::Ptr(address),
+            FieldValue::Pointer(address) => Value::ptr(address),
             FieldValue::Struct(value) => value.into_xur_value(cx)?,
         })
     }
@@ -166,8 +166,8 @@ impl FieldInput {
                 }
                 _ => Err(mismatch()),
             },
-            Value::Ptr(address) => match ty {
-                ffi::Type::Pointer => Ok(ffi::Value::Ptr(*address as usize as *mut _)),
+            Value::Ptr(pointer) => match ty {
+                ffi::Type::Pointer => Ok(ffi::Value::Ptr(pointer.address as usize as *mut _)),
                 _ => Err(mismatch()),
             },
             Value::Native(object) => object

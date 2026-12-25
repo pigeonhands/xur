@@ -158,16 +158,20 @@ impl Interp<'_> {
                 Some(Value::bytes([lock(a).clone(), lock(b).clone()].concat()))
             }
             (Add, Value::Ptr(p), Value::Int(n)) => {
-                Some(Value::Ptr(p.wrapping_add(n.to_i128() as u64)))
+                Some(Value::Ptr(p.at(p.address.wrapping_add(n.to_i128() as u64))))
             }
             (Sub, Value::Ptr(p), Value::Int(n)) => {
-                Some(Value::Ptr(p.wrapping_sub(n.to_i128() as u64)))
+                Some(Value::Ptr(p.at(p.address.wrapping_sub(n.to_i128() as u64))))
             }
-            (Sub, Value::Ptr(a), Value::Ptr(b)) => {
-                Some(Value::int((*a as i64).wrapping_sub(*b as i64)))
+            (Sub, Value::Ptr(a), Value::Ptr(b)) => Some(Value::int(
+                (a.address as i64).wrapping_sub(b.address as i64),
+            )),
+            (BitAnd, Value::Ptr(p), Value::Int(m)) => {
+                Some(Value::Ptr(p.at(p.address & m.to_i128() as u64)))
             }
-            (BitAnd, Value::Ptr(p), Value::Int(m)) => Some(Value::Ptr(p & m.to_i128() as u64)),
-            (BitOr, Value::Ptr(p), Value::Int(m)) => Some(Value::Ptr(p | m.to_i128() as u64)),
+            (BitOr, Value::Ptr(p), Value::Int(m)) => {
+                Some(Value::Ptr(p.at(p.address | m.to_i128() as u64)))
+            }
             (Lt, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_lt())),
             (Le, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_le())),
             (Gt, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_gt())),

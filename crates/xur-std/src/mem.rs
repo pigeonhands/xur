@@ -226,13 +226,13 @@ fn register_struct_methods(registry: &Registry) {
 fn protect_page(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let (addr, size, prot) = match args {
         [Value::Ptr(a), Value::Int(s), Value::Str(mode)] => (
-            *a,
+            a.address,
             s.to_usize()
                 .ok_or_else(|| RuntimeError::new("invalid size"))?,
             mode_to_prot(mode)?,
         ),
         [Value::Ptr(a), Value::Int(s), Value::Int(flags)] => (
-            *a,
+            a.address,
             s.to_usize()
                 .ok_or_else(|| RuntimeError::new("invalid size"))?,
             flags
@@ -244,7 +244,7 @@ fn protect_page(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
                 .repr_value(adt.ctor)
                 .ok_or_else(|| RuntimeError::new("expected a Protection enum value"))?;
             (
-                *a,
+                a.address,
                 s.to_usize()
                     .ok_or_else(|| RuntimeError::new("invalid size"))?,
                 v as i32,
@@ -440,7 +440,7 @@ fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Ptr(addr), Value::Int(size), Value::Str(pattern)] => {
             let pat = parse_pattern(pattern)?;
-            let base = *addr as usize;
+            let base = addr.address as usize;
             let size = scan_size(base, size.to_usize())?;
             // SAFETY: `scan_size` ruled out a null base and a range a slice
             // can't describe; that the bytes are readable is the script's
@@ -448,7 +448,7 @@ fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             let slice = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
             let result = pat
                 .find_first(slice)
-                .map(|off| Value::Ptr((base + off) as u64));
+                .map(|off| Value::ptr((base + off) as u64));
             Ok(crate::option(cx, result))
         }
         [Value::Bytes(data), Value::Str(pattern)] => {
@@ -470,7 +470,7 @@ fn scan_all(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Ptr(addr), Value::Int(size), Value::Str(pattern)] => {
             let pat = parse_pattern(pattern)?;
-            let base = *addr as usize;
+            let base = addr.address as usize;
             let size = scan_size(base, size.to_usize())?;
             // SAFETY: `scan_size` ruled out a null base and a range a slice
             // can't describe; that the bytes are readable is the script's
@@ -479,7 +479,7 @@ fn scan_all(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             let results: Vec<Value> = pat
                 .find_all(slice)
                 .into_iter()
-                .map(|off| Value::Ptr((base + off) as u64))
+                .map(|off| Value::ptr((base + off) as u64))
                 .collect();
             Ok(Value::list(results))
         }
