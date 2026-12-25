@@ -46,8 +46,8 @@ pub(super) fn variables(
         Lookup::Listed { game, config } => (Some(game), Some(config)),
         Lookup::NotListed(_) => (None, None),
     };
-    let script = match (&options.script, &entry) {
-        (Some(script), _) => script_path(script)?,
+    let script = match (options.script()?, &entry) {
+        (Some(script), _) => script,
         (None, Some(entry)) if entry.enabled => script_path(&entry.script)?,
         (None, Some(_)) => {
             report(&format!("{name} is turned off in the config"));

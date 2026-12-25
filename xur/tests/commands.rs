@@ -283,6 +283,10 @@ fn launch_becomes_the_games_command_with_the_stub_added() {
     assert_eq!(stdout(&output), expected, "{}", stderr(&output));
     assert_eq!(output.status.code(), Some(7));
 
+    let output = launched(&dir, &["--stub", "stub.so", "--example", "hello"]);
+    let shown = stdout(&output);
+    assert!(shown.ends_with("/xur-stub/example/hello.xur|\n"), "{shown}");
+
     let output = launched(&dir, &["--config", "games.toml"]);
     let shown = stdout(&output);
     assert!(shown.starts_with(&format!("{}||", at("stub.so").display())));
@@ -298,6 +302,7 @@ fn launch_starts_the_game_whatever_is_wrong() {
     for (options, said) in [
         (vec!["--stub", "none.so"], "none.so"),
         (vec!["--stub", "stub.so", "--script", "no.xur"], "no.xur"),
+        (vec!["--stub", "stub.so", "--example", "nope"], "no example"),
         (vec!["--config", "broken.toml"], "unknown field `scrpt`"),
     ] {
         let output = launched(&dir, &options);

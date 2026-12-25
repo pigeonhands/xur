@@ -3,8 +3,8 @@ name: release
 # Tagging a version (e.g. `git tag v0.1.14 && git push --tags`) builds the CLI
 # and stub for Linux and Windows in parallel (all features) and publishes a
 # GitHub release with those four binaries plus two bundles: a Linux/AUR tarball
-# (Linux CLI, both stubs, manpages) and a Windows zip (CLI exe, stub dll,
-# manpages).
+# (Linux CLI, both stubs, manpages, the stub's examples) and a Windows zip (CLI
+# exe, stub dll, manpages, examples).
 #
 # Prerequisite: the owned crates this depends on (hao-*, procodile, ...) must be
 # published to crates.io and xur's `[patch.crates-io]` dev-patch removed before
@@ -102,7 +102,7 @@ jobs:
     needs: [cli-linux, cli-windows, stub-linux, stub-windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4 # for the manpages under doc/man
+      - uses: actions/checkout@v4 # for the manpages and the stub's examples
       - uses: actions/download-artifact@v4
         with:
           path: dist # dist/<artifact-name>/<file>
@@ -119,6 +119,8 @@ jobs:
           cp dist/stub-windows/xur_stub-x86_64-windows.dll "$root/lib/xur_stub.dll"
           cp doc/man/man1/*.1 "$root/share/man/man1/"
           cp doc/man/man7/*.7 "$root/share/man/man7/"
+          mkdir -p "$root/share/xur"
+          cp -r xur-stub/example "$root/share/xur/example"
           tar czf "${root}-bundle.tar.gz" "$root"
           # Windows bundle (zip): CLI exe + stub dll + manpages.
           win="xur-${ver}-windows"
@@ -127,6 +129,7 @@ jobs:
           cp dist/stub-windows/xur_stub-x86_64-windows.dll "$win/xur_stub.dll"
           cp doc/man/man1/*.1 "$win/man/man1/"
           cp doc/man/man7/*.7 "$win/man/man7/"
+          cp -r xur-stub/example "$win/example"
           zip -r "${win}.zip" "$win"
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2

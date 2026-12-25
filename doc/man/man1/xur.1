@@ -45,13 +45,17 @@ xur \- run and inspect Xur programs
 .br
 .B xur stub launch
 .RB [ \-\-script
-.IR path ]
+.IR path " | "
+.B \-\-example
+.IR name ]
 .RB [ \-\-config
 .IR path ]
 .RB [ \-\-stub
 .IR path ]
 .B \-\-
 .IR command ...
+.br
+.B xur stub examples
 .br
 .B xur stub launch\-options
 .RB [ \-\-config
@@ -444,6 +448,12 @@ Run this
 file or directory, whatever the config says of the game, even that it is
 turned off.
 .TP
+.B \-\-example \fIname\fR
+Likewise run one of the examples that come with
+.BR xur ,
+such as
+.BR sts2 .
+.TP
 .B \-\-config \fIpath\fR
 Read this config in place of
 .BR ~/.config/xur/xur\-stub.toml .
@@ -457,6 +467,15 @@ finds; for a Windows game
 .BR xur_stub.dll ,
 looked for in the same places.
 .RE
+.TP
+.B stub examples
+List the example scripts, each with what it is, and say where they are:
+.I ../share/xur/example
+or
+.I example
+from the directory of
+.BR xur ,
+or the source tree it was built in.
 .TP
 .B stub launch\-options \fR[\fIoptions\fR] [\fIgame\fR]
 Print the line to paste into Steam's launch options for

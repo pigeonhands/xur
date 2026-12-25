@@ -699,6 +699,7 @@ xur-stub --target x86_64-pc-windows-gnu`; `[stub] windows` says where it is.
 | Option | |
 |---|---|
 | `--script PATH` | run this script, whatever the config says |
+| `--example NAME` | run an example that comes with xur, such as `sts2`; `xur stub examples` lists them |
 | `--config PATH` | read this config in place of the central one |
 | `--stub PATH` | load this stub library |
 

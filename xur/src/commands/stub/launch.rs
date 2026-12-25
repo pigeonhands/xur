@@ -14,17 +14,30 @@ use anyhow::{Context, Result, anyhow, bail};
 use xur_std::stub_config::{CONFIG_PATH_VARIABLE, StubConfig, central_config_path};
 use xur_std::stub_install::{ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, SCRIPT_PATH_VARIABLE};
 
-use super::{proton, resolve_library};
+use super::{examples, proton, resolve_library};
 
 /// What `xur stub launch` was asked for, besides the game's command.
 #[derive(Default)]
 pub(super) struct LaunchOptions {
     /// The script to run, whatever the configs say.
     pub(super) script: Option<PathBuf>,
+    /// The example to run, likewise.
+    pub(super) example: Option<String>,
     /// The config to read in place of the central one.
     pub(super) config: Option<PathBuf>,
     /// The stub library to load.
     pub(super) stub: Option<PathBuf>,
+}
+
+impl LaunchOptions {
+    /// The script the options themselves name, as an absolute path.
+    pub(super) fn script(&self) -> Result<Option<PathBuf>> {
+        match (&self.script, &self.example) {
+            (Some(script), _) => script_path(script).map(Some),
+            (None, Some(example)) => examples::script(example).map(Some),
+            (None, None) => Ok(None),
+        }
+    }
 }
 
 /// Runs `command`, a program and its arguments, with the stub in it. Returns
@@ -88,8 +101,8 @@ fn native_variables(options: &LaunchOptions) -> Result<Vec<(&'static str, OsStri
         "LD_PRELOAD",
         with_preloaded(std::env::var_os("LD_PRELOAD"), &stub)?,
     )];
-    if let Some(script) = &options.script {
-        variables.push((SCRIPT_PATH_VARIABLE, script_path(script)?.into()));
+    if let Some(script) = options.script()? {
+        variables.push((SCRIPT_PATH_VARIABLE, script.into()));
     }
     if let (Some(_), Some(config)) = (&options.config, &config) {
         variables.push((CONFIG_PATH_VARIABLE, config.path.clone().into()));

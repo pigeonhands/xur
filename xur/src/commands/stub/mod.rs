@@ -1,5 +1,6 @@
 //! `xur stub`: gets the stub, and with it a script, into another process.
 
+mod examples;
 mod inject;
 mod launch;
 mod launch_options;
@@ -21,17 +22,20 @@ pub fn run(command: StubCommand) -> Result<()> {
         }
         StubCommand::Launch {
             script,
+            example,
             config,
             stub,
             command,
         } => {
             let options = launch::LaunchOptions {
                 script,
+                example,
                 config,
                 stub,
             };
             launch::launch(options, &command)
         }
+        StubCommand::Examples => examples::print(),
         StubCommand::LaunchOptions {
             game,
             config,

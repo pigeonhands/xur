@@ -103,6 +103,11 @@ pub enum StubCommand {
         /// Run this `.xur` file or directory, whatever the config says.
         #[arg(long, value_name = "PATH")]
         script: Option<PathBuf>,
+        /// Run an example that comes with xur, such as `sts2`.
+        ///
+        /// `xur stub examples` lists them.
+        #[arg(long, value_name = "NAME", conflicts_with = "script")]
+        example: Option<String>,
         /// Read this config in place of `~/.config/xur/xur-stub.toml`.
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
@@ -113,6 +118,8 @@ pub enum StubCommand {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
+    /// List the example scripts `xur stub launch --example` runs.
+    Examples,
     /// Print the launch options to give Steam for a game.
     LaunchOptions {
         /// A game `xur-stub.toml` lists; all of them if not given.
