@@ -45,9 +45,11 @@
 //!
 //! # The log
 //!
-//! [`LOG_FILE_PATH`] (`/tmp/xur-stub.log`) is emptied when the stub loads and then gets a line
-//! for each step (scripts compiled, started, their errors), each also written
-//! to stderr. An error that has no caller to return to (a hook's, a queued
+//! [`LOG_FILE_PATH`] (`/tmp/xur-stub.log`) is emptied once the stub has compiled
+//! scripts to run, and gets a line for each step from the start (scripts
+//! compiled, started, their errors), each also written to stderr. A process
+//! the stub is loaded into but runs no script in, such as a launcher's wrapper
+//! around the game, leaves the log of the one that does as it is. An error that has no caller to return to (a hook's, a queued
 //! callback's, a script thread's that nothing joined) is written there too, and is a `tracing` error event for a
 //! subscriber the script installed. A Rust panic is logged with its location
 //! and a backtrace.
@@ -94,7 +96,7 @@
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 
 use xur_resolve::Program;
@@ -105,6 +107,7 @@ use xur_vm::Vm;
 mod crash;
 mod jit_events;
 mod loaded_library;
+mod log_file;
 mod skipped_program;
 mod stub;
 
@@ -126,29 +129,20 @@ struct ReadmeExamples;
 
 const STACK_SIZE: usize = 256 << 20;
 
-/// The log file, opened for appending on first use and kept open.
-static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
-
-/// Empties the log file, so it holds this run only.
-fn init_logging() {
-    let _ = std::fs::write(LOG_FILE_PATH, b"");
-}
+/// The log file. A process that turns out to run no script leaves it as it is.
+static LOG_FILE: log_file::LogFile = log_file::LogFile::new(LOG_FILE_PATH);
 
 /// Writes one line to the log file and to stderr.
 fn log(msg: std::fmt::Arguments<'_>) {
-    use std::io::Write;
     eprintln!("[xur-stub] {msg}");
-    let mut file = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner());
-    if file.is_none() {
-        *file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(LOG_FILE_PATH)
-            .ok();
-    }
-    if let Some(file) = file.as_mut() {
-        let _ = writeln!(file, "[xur-stub] {msg}");
-    }
+    LOG_FILE.write_line(format_args!("[xur-stub] {msg}"));
+}
+
+/// Says in the log, which may be another process's, why this one runs no
+/// script.
+fn log_nothing_to_run(msg: std::fmt::Arguments<'_>) {
+    eprintln!("[xur-stub] {msg}");
+    LOG_FILE.add_line(format_args!("[xur-stub] {msg}"));
 }
 
 /// Reports an error nothing can return to its caller (a hook's, a queued
@@ -181,12 +175,12 @@ fn init() {
     if !loaded_library::loaded_as_a_library() {
         return;
     }
-    // Before anything else: the log is the game's, and is about to be emptied.
+    // Before anything else: the log is the game's.
     if skipped_program::is_skipped() {
         return;
     }
     xur_std::set_invoked_by("stub");
-    init_logging();
+    LOG_FILE.hold();
     crash::install_crash_handler();
     // Log Rust panics (message, location, backtrace) to the log file. A panic that
     // crosses the FFI boundary (or panic=abort) ends in abort() → SIGABRT, where
@@ -204,6 +198,8 @@ fn init() {
             .unwrap_or("<non-string panic>");
         let bt = std::backtrace::Backtrace::force_capture();
         log(format_args!("PANIC at {loc}: {msg}\n{bt}"));
+        // The process may be about to end.
+        LOG_FILE.release();
     }));
     log(format_args!("init"));
     stub::at_load();
@@ -216,7 +212,7 @@ fn init() {
     let dir = match script_dir() {
         Ok(d) => d,
         Err(e) => {
-            log(format_args!("{e}"));
+            log_nothing_to_run(format_args!("{e}"));
             return;
         }
     };
@@ -244,7 +240,11 @@ fn spawn_pipeline(thread_name: &'static str, path: PathBuf) {
         .stack_size(STACK_SIZE)
         .spawn(move || {
             stub::before_scripts_are_compiled();
-            let scripts = match compile_scripts_from(&path) {
+            let compiled = compile_scripts_from(&path);
+            // A launcher's wrapper has started the next program by now, and
+            // most programs a game starts have ended: the log is this one's.
+            LOG_FILE.start();
+            let scripts = match compiled {
                 Ok(s) => {
                     log(format_args!("compiled {} script(s)", s.len()));
                     s

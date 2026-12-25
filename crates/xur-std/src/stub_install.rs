@@ -16,7 +16,8 @@ use std::ffi::CStr;
 /// The stub's log file, as a C string (for code that can only call `open`).
 pub const LOG_FILE_PATH_C: &CStr = c"/tmp/xur-stub.log";
 
-/// The stub's log file: emptied when the stub loads, then appended to.
+/// The stub's log file: emptied when a process has compiled its scripts, then
+/// appended to.
 pub const LOG_FILE_PATH: &str = match LOG_FILE_PATH_C.to_str() {
     Ok(path) => path,
     Err(_) => panic!("the log path is not UTF-8"),
