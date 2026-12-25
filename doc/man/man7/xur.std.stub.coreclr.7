@@ -381,9 +381,8 @@ the method's compiled code, from
 .BR resolve_jit_body() ;
 the pointer
 .B method()
-gives can be to a stub that callers go past. It works on .NET 8 to 10; on
-another version, or where it fails, the log says the hook can stop seeing
-calls.
+gives can be to a stub that callers go past. It works on .NET 8 or
+newer; where it fails, the log says the hook can stop seeing calls.
 .TP
 .B Signature from metadata
 A method resolved by name
