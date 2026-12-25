@@ -1,9 +1,10 @@
 #![cfg(all(feature = "hao-runtime", target_arch = "x86_64", target_os = "linux"))]
 
-//! Whether compiled CoreCLR code takes anything in `r10` or `r11`. A hook's
-//! trampoline overwrites both on the way to its detour, and a hook resumes
-//! the original without restoring them, so a method that was handed a hidden
-//! argument in either would misbehave under any hook.
+//! Whether compiled CoreCLR code takes anything in `r10` or `r11`. A hook
+//! that saves registers goes through a trampoline that overwrites both on the
+//! way to its detour, a managed detour is free to use them, and neither
+//! restores them for the original, so a method that was handed a hidden
+//! argument in either would misbehave under these hooks.
 //!
 //! The runtime passes hidden values in those registers to its *stubs*
 //! (the dispatch cell of an interface call, the method of a precode), which
