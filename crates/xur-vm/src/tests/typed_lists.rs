@@ -112,6 +112,26 @@ fn an_untyped_list_is_rejected_where_a_list_type_is_written() {
     );
 }
 
+/// As parsed JSON gives: the error says how to convert it, and that works.
+#[test]
+fn a_list_of_records_converts_to_structs_only_with_as() {
+    let program = |hosts: &str| {
+        run(&format!(
+            "struct Host {{ name: str }}
+             fn main() {{
+                 let records = std::json::parse(\"[{{\\\"name\\\":\\\"a\\\"}}]\").unwrap();
+                 let hosts: [Host] = {hosts};
+                 std::io::println(\"{{}}\", hosts[0].name);
+             }}"
+        ))
+    };
+    assert_eq!(
+        program("records"),
+        Err("expected `[Host]`, found `[record]`; convert it with `as [Host]`".into())
+    );
+    assert_eq!(program("records as [Host]"), Ok("a\n".into()));
+}
+
 #[test]
 fn an_empty_list_takes_the_first_type_written_for_it() {
     assert_eq!(

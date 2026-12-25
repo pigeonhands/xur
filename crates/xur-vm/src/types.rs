@@ -64,6 +64,17 @@ impl Interp<'_> {
                     ),
                 );
             }
+            // Records become structs one at a time, never in a list as it is.
+            Value::List(list)
+                if matches!(ty, RtType::List(elem) if matches!(**elem, RtType::Adt { .. }))
+                    && matches!(self.list_elem(list), ListElem::Typed(elem)
+                        if *elem == RtType::Prim(PrimTy::Record)) =>
+            {
+                return RuntimeError::of_kind(
+                    RuntimeErrorKind::Type,
+                    format!("expected `{ty}`, found `[record]`; convert it with `as {ty}`"),
+                );
+            }
             other => self.describe_type(other),
         };
         RuntimeError::of_kind(

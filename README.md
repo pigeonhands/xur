@@ -220,6 +220,9 @@ let wide = data as [i64];          // a converted copy
 An empty list, or one of integer literals, waits: the first item added or
 list type written for it decides its type.
 
+What `json::parse` gives is records, whatever the variable it goes in says, so
+a list of structs is converted: `json::parse(text)? as [Host]`.
+
 A struct's or enum's type arguments are checked too: `o: Option<Game>`
 takes `Some(game)` or `None`, but not `Some(5)`. The check looks at the
 fields written as a bare type parameter (`Some(T)`'s payload), so it costs
