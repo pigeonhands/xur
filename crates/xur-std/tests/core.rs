@@ -142,3 +142,51 @@ fn main() {
     );
     assert!(printed.starts_with("true\nSome(1)\n"), "{printed}");
 }
+
+#[test]
+fn a_view_reads_and_writes_memory_in_place() {
+    let source = r#"
+use std::{io, mem, bytes};
+fn main() -> Result<()> {
+    let page = mem::alloc_page(4096);
+    let view = mem::view(page, 32);
+    view.write_u32_be(4, 0x01020304);
+    io::println("{} {}", mem::read_bytes(page + 4, 4).to_hex(), view.read_u16_le(4));
+    let part = view.slice(4, 12)?;
+    let copy = part.to_bytes();
+    mem::write_bytes(page + 4, b"\xff");
+    io::println("{} {} {}", part.read_u8(0), copy.read_u8(0), part.read_i8(0));
+    io::println("{} {} {}", part.len(), part.address() == page + 4, part.slice(8, 8)?.len());
+    for bad in [part.slice(0, 9), part.slice(-1, 2), part.slice(3, 2)] {
+        match bad {
+            Err(bytes::Error::OutOfRange) => io::println("out of range"),
+            _ => io::println("in range"),
+        }
+    }
+    Ok(())
+}
+"#;
+    assert_eq!(
+        common::run(source),
+        Ok("01020304 513\n255 1 -1\n8 true 0\nout of range\nout of range\nout of range\n".into())
+    );
+}
+
+#[test]
+fn an_access_outside_a_view_raises() {
+    for (call, expected) in [
+        (
+            "view.read_u32_le(5)",
+            "4 byte(s) at offset 5 are out of range for 8 byte(s)",
+        ),
+        ("view.write_u8(8, 1)", "1 byte(s) at offset 8"),
+        ("view.write_u8(0, 256)", "256"),
+        ("mem::view(std::ptr::null(), 8)", "null pointer"),
+        ("mem::view(page, 18446744073709551615)", "past the end"),
+    ] {
+        let error = common::error(&format!(
+            "use std::mem;\nfn main() {{ let page = mem::alloc_page(4096); let view = mem::view(page, 8); {call}; }}"
+        ));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+}

@@ -1,6 +1,9 @@
 //! `std::mem`: sizes, alignment and byte-level conversion of structs.
 
 #[cfg(feature = "mem-native")]
+mod view;
+
+#[cfg(feature = "mem-native")]
 use facet::Facet;
 use xur_runtime::registry::RawSig;
 #[cfg(feature = "mem-scan")]
@@ -98,6 +101,7 @@ fn register_native(registry: &Registry) {
     ));
     registry.module("std::mem").ty::<Error>();
     let mut mem = registry.module("std::mem");
+    view::register(&mut mem);
     let protection = mem.repr_enum_type("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)]);
     mem
         // Ok is XurPtr (not Facet), so Result<XurPtr, _> isn't convertible; a rare

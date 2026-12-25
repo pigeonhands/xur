@@ -1,0 +1,32 @@
+// A range of memory read and written in place, for data with no struct.
+//
+// Run it:
+//
+//     xur run example/mem/view.xur
+
+use std::assert;
+use std::io;
+use std::mem;
+
+fn main() -> Result<()> {
+    let page = mem::alloc_page(4096);
+    let view = mem::view(page, 0x100);
+
+    // Reads and writes go straight to memory.
+    view.write_f32_le(0x40, 1.5);
+    assert::is_eq(mem::read_bytes(page.offset(0x40), 4).read_f32_le(0), 1.5);
+
+    // A slice is a view of the same memory; `to_bytes` is a copy.
+    let part = view.slice(0x40, 0x50)?;
+    let copy = part.to_bytes();
+    view.write_f32_le(0x40, 2.5);
+    assert::is_eq(part.read_f32_le(0), 2.5);
+    assert::is_eq(copy.read_f32_le(0), 1.5);
+
+    // A slice can't reach outside its view.
+    assert::is_true(view.slice(0, 0x101).is_err());
+
+    io::println("{} bytes at {}", part.len(), part.address());
+    mem::free_page(page, 4096)?;
+    Ok(())
+}

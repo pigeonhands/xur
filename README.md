@@ -417,7 +417,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::env`     | `get`, `set`, `remove`, `vars`, `current_dir`, `home_dir`, `exe_path`    |
 | `std::random`  | `int`, `float`, `bool`, `choice`, `shuffle`, `bytes`                     |
 | `std::hash`    | `crc32`, `sha256`, `sha256_bytes`, `md5`                                 |
-| `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page` |
+| `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page`; `view(addr, len)`, a range of memory read and written in place |
 | `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic; `*p` and `p.field` on a typed pointer (`p as *Header`) |
 | `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), variadic functions are prepared with `with_variadic_types`, a `Signature` is a value, a `CallStub` is the generated code a call goes through, `struct_layout`/`Type.layout` give C layouts, `read`/`write` one native value at an address, `find`/`find_symbol`/`loaded_libraries`/`mapped_libraries`/`containing` look things up without loading; `callback::<fn(..)->..>(f)` is a function pointer that runs a script function, for native code that takes one (a `qsort` comparison, an event handler) |
 | `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variant`, `has_field`, `has_method`; `layout::<T>()`, `Layout` |
@@ -458,7 +458,7 @@ enabled by default except `re-dotnet-obf-integrity` and `re-dotnet-obf-signing`.
 | `time` | `std::time` | |
 | `log` | `std::log` | tracing, tracing-subscriber |
 | `ptr` | `std::ptr` | |
-| `mem-native` | raw memory in `std::mem` (`alloc_page`, `protect`, `read_bytes`, `write_bytes`, `free_page`) | libc / windows-sys |
+| `mem-native` | raw memory in `std::mem` (`alloc_page`, `protect`, `read_bytes`, `write_bytes`, `view`, `free_page`) and following typed pointers | libc / windows-sys |
 | `mem-scan` | `std::mem::scan` and `scan_all` (byte patterns over memory or a buffer) | rekit |
 | `native` | `std::native` — call native shared-library functions | native |
 | `os` | all of the above | |
@@ -559,6 +559,7 @@ There are complete programs in [`example/`](example):
 | [`mem/sizes.xur`](example/mem/sizes.xur) | struct sizes and alignment |
 | [`mem/to_bytes.xur`](example/mem/to_bytes.xur) | struct to/from bytes |
 | [`mem/typed_pointers.xur`](example/mem/typed_pointers.xur) | reading and writing struct fields in memory |
+| [`mem/view.xur`](example/mem/view.xur) | reading and writing a range of memory in place |
 | [`lang/main.xur`](example/lang/main.xur) | most of the language, using `math.xur` |
 | [`lang/structs.xur`](example/lang/structs.xur) | structs and enum variants with named fields |
 | [`lang/types.xur`](example/lang/types.xur) | generics, `T!`, `@` record mode, type inference |

@@ -128,7 +128,8 @@ fn place(address: u64, offset: usize, len: usize) -> RunResult<usize> {
         })
 }
 
-fn load(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>> {
+/// The `len` bytes at `offset` from `address`.
+pub(crate) fn load(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>> {
     let start = place(address, offset, len)?;
     let mut bytes = Vec::new();
     bytes
@@ -143,7 +144,8 @@ fn load(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>> {
     Ok(bytes)
 }
 
-fn store(address: u64, offset: usize, bytes: &[u8]) -> RunResult<()> {
+/// Puts `bytes` at `offset` from `address`.
+pub(crate) fn store(address: u64, offset: usize, bytes: &[u8]) -> RunResult<()> {
     let start = place(address, offset, bytes.len())?;
     // SAFETY: the script vouches that these bytes are writable, as for every
     // raw write; `bytes` is a buffer of ours, which nothing else points at.

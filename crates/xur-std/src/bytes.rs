@@ -48,6 +48,65 @@ fn write_at(bytes: &mut [u8], offset: usize, raw: &[u8]) -> RunResult<()> {
     Ok(())
 }
 
+/// Registers the `read_*` and `write_*` methods of a type that holds bytes on
+/// `$methods`, given how it reads (`$read::<N>(&holder, offset)`) and writes
+/// (`$write(&holder, offset, bytes)`) some.
+///
+/// Reads return the width they read (read_u32_le -> u32); writes take it,
+/// range-checked (an int that doesn't fit is an error, as is a float for an
+/// int width).
+macro_rules! number_methods {
+    ($methods:expr, $holder:ty, $read:ident, $write:ident) => {
+        $crate::bytes::number_methods! { @each $methods, $holder, $read, $write;
+            u8: "read_u8", "write_u8", from_le_bytes, to_le_bytes;
+            i8: "read_i8", "write_i8", from_le_bytes, to_le_bytes;
+            u16: "read_u16_le", "write_u16_le", from_le_bytes, to_le_bytes;
+            u16: "read_u16_be", "write_u16_be", from_be_bytes, to_be_bytes;
+            i16: "read_i16_le", "write_i16_le", from_le_bytes, to_le_bytes;
+            i16: "read_i16_be", "write_i16_be", from_be_bytes, to_be_bytes;
+            u32: "read_u32_le", "write_u32_le", from_le_bytes, to_le_bytes;
+            u32: "read_u32_be", "write_u32_be", from_be_bytes, to_be_bytes;
+            i32: "read_i32_le", "write_i32_le", from_le_bytes, to_le_bytes;
+            i32: "read_i32_be", "write_i32_be", from_be_bytes, to_be_bytes;
+            u64: "read_u64_le", "write_u64_le", from_le_bytes, to_le_bytes;
+            u64: "read_u64_be", "write_u64_be", from_be_bytes, to_be_bytes;
+            i64: "read_i64_le", "write_i64_le", from_le_bytes, to_le_bytes;
+            i64: "read_i64_be", "write_i64_be", from_be_bytes, to_be_bytes;
+            f32: "read_f32_le", "write_f32_le", from_le_bytes, to_le_bytes;
+            f32: "read_f32_be", "write_f32_be", from_be_bytes, to_be_bytes;
+            f64: "read_f64_le", "write_f64_le", from_le_bytes, to_le_bytes;
+            f64: "read_f64_be", "write_f64_be", from_be_bytes, to_be_bytes;
+        }
+    };
+    (@each $methods:expr, $holder:ty, $read:ident, $write:ident;
+        $($ty:ty: $read_name:literal, $write_name:literal, $from:ident, $to:ident;)*) => {$(
+        $methods
+            .named_method(
+                $read_name,
+                &["offset"],
+                |bytes: &$holder, offset: usize| -> Raise<$ty> {
+                    Raise($read::<{ size_of::<$ty>() }>(bytes, offset).map(<$ty>::$from))
+                },
+            )
+            .named_method(
+                $write_name,
+                &["offset", "value"],
+                |bytes: &$holder, offset: usize, value: $ty| -> Raise<()> {
+                    Raise($write(bytes, offset, &value.$to()))
+                },
+            );
+    )*};
+}
+pub(crate) use number_methods;
+
+fn read_buffer<const N: usize>(bytes: &XurBytes, offset: usize) -> RunResult<[u8; N]> {
+    read_at(&lock(&bytes.0), offset)
+}
+
+fn write_buffer(bytes: &XurBytes, offset: usize, raw: &[u8]) -> RunResult<()> {
+    write_at(&mut lock(&bytes.0), offset, raw)
+}
+
 pub(crate) fn register(registry: &Registry) {
     registry.module("std::bytes").ty::<Error>();
     registry
@@ -135,44 +194,7 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
-    // Reads return the width they read (read_u32_le -> u32); writes take it,
-    // range-checked (an int that doesn't fit is an error, as is a float for
-    // an int width).
-    macro_rules! numbers {
-        ($($ty:ty: $read:literal, $write:literal, $from:ident, $to:ident;)*) => {$(
-            methods
-                .named_method($read, &["offset"], |bytes: &XurBytes, offset: usize| -> Raise<$ty> {
-                    Raise(read_at::<{ size_of::<$ty>() }>(&lock(&bytes.0), offset).map(<$ty>::$from))
-                })
-                .named_method(
-                    $write,
-                    &["offset", "value"],
-                    |bytes: &XurBytes, offset: usize, value: $ty| -> Raise<()> {
-                        Raise(write_at(&mut lock(&bytes.0), offset, &value.$to()))
-                    },
-                );
-        )*};
-    }
-    numbers! {
-        u8: "read_u8", "write_u8", from_le_bytes, to_le_bytes;
-        i8: "read_i8", "write_i8", from_le_bytes, to_le_bytes;
-        u16: "read_u16_le", "write_u16_le", from_le_bytes, to_le_bytes;
-        u16: "read_u16_be", "write_u16_be", from_be_bytes, to_be_bytes;
-        i16: "read_i16_le", "write_i16_le", from_le_bytes, to_le_bytes;
-        i16: "read_i16_be", "write_i16_be", from_be_bytes, to_be_bytes;
-        u32: "read_u32_le", "write_u32_le", from_le_bytes, to_le_bytes;
-        u32: "read_u32_be", "write_u32_be", from_be_bytes, to_be_bytes;
-        i32: "read_i32_le", "write_i32_le", from_le_bytes, to_le_bytes;
-        i32: "read_i32_be", "write_i32_be", from_be_bytes, to_be_bytes;
-        u64: "read_u64_le", "write_u64_le", from_le_bytes, to_le_bytes;
-        u64: "read_u64_be", "write_u64_be", from_be_bytes, to_be_bytes;
-        i64: "read_i64_le", "write_i64_le", from_le_bytes, to_le_bytes;
-        i64: "read_i64_be", "write_i64_be", from_be_bytes, to_be_bytes;
-        f32: "read_f32_le", "write_f32_le", from_le_bytes, to_le_bytes;
-        f32: "read_f32_be", "write_f32_be", from_be_bytes, to_be_bytes;
-        f64: "read_f64_le", "write_f64_le", from_le_bytes, to_le_bytes;
-        f64: "read_f64_be", "write_f64_be", from_be_bytes, to_be_bytes;
-    }
+    number_methods!(methods, XurBytes, read_buffer, write_buffer);
 }
 
 /// Parses pairs of hex digits, ignoring whitespace: `"4d 5a"`.
@@ -190,7 +212,7 @@ pub(crate) fn from_hex(hex: &str) -> Result<Vec<u8>, Error> {
         .collect()
 }
 
-fn out_of_range(start: usize, len: usize, total: usize) -> RuntimeError {
+pub(crate) fn out_of_range(start: usize, len: usize, total: usize) -> RuntimeError {
     RuntimeError::new(format!(
         "{len} byte(s) at offset {start} are out of range for {total} byte(s)"
     ))

@@ -118,6 +118,15 @@ Copies
 into memory at
 .IR addr .
 .TP
+.B view(addr: ptr, len: usize) -> BytesView
+The
+.I len
+bytes at
+.IR addr ,
+without copying them. A null
+.I addr
+is a runtime error.
+.TP
 .B scan(addr: ptr, size: usize, pattern: str) -> Option<ptr>
 .TQ
 .B scan(data: bytes, pattern: str) -> Option<i64>
@@ -168,6 +177,114 @@ need the
 feature (part of
 .BR os );
 the memory functions are missing from the browser build.
+.SH BYTESVIEW METHODS
+A view is a range of memory that is read and written in place: it always
+shows what is there now. It doesn't keep the memory allocated. An access
+outside the view is a runtime error, as is writing a number that doesn't
+fit the width.
+.TP
+.B read_u8(offset: usize) -> u8
+.TQ
+.B read_i8(offset: usize) -> i8
+Reads one byte, unsigned or signed.
+.TP
+.B read_u16_le(offset: usize) -> u16
+.TQ
+.B read_u16_be(offset: usize) -> u16
+.TQ
+.B read_i16_le(offset: usize) -> i16
+.TQ
+.B read_i16_be(offset: usize) -> i16
+Reads a 2\-byte integer, unsigned or signed.
+.TP
+.B read_u32_le(offset: usize) -> u32
+.TQ
+.B read_u32_be(offset: usize) -> u32
+.TQ
+.B read_i32_le(offset: usize) -> i32
+.TQ
+.B read_i32_be(offset: usize) -> i32
+Reads a 4\-byte integer, unsigned or signed.
+.TP
+.B read_u64_le(offset: usize) -> u64
+.TQ
+.B read_u64_be(offset: usize) -> u64
+.TQ
+.B read_i64_le(offset: usize) -> i64
+.TQ
+.B read_i64_be(offset: usize) -> i64
+Reads an 8\-byte integer, unsigned or signed.
+.TP
+.B read_f32_le(offset: usize) -> f32
+.TQ
+.B read_f32_be(offset: usize) -> f32
+Reads a 4\-byte IEEE 754 float.
+.TP
+.B read_f64_le(offset: usize) -> f64
+.TQ
+.B read_f64_be(offset: usize) -> f64
+Reads an 8\-byte IEEE 754 float.
+.TP
+.B write_u8(offset: usize, value: u8) -> ()
+.TQ
+.B write_i8(offset: usize, value: i8) -> ()
+Writes one byte: 0\(en255 for
+.BR write_u8 ,
+\-128\(en127 for
+.BR write_i8 .
+.TP
+.B write_u16_le(offset: usize, value: u16) -> ()
+.TQ
+.B write_u16_be(offset: usize, value: u16) -> ()
+.TQ
+.B write_i16_le(offset: usize, value: i16) -> ()
+.TQ
+.B write_i16_be(offset: usize, value: i16) -> ()
+Writes a 2\-byte integer.
+.TP
+.B write_u32_le(offset: usize, value: u32) -> ()
+.TQ
+.B write_u32_be(offset: usize, value: u32) -> ()
+.TQ
+.B write_i32_le(offset: usize, value: i32) -> ()
+.TQ
+.B write_i32_be(offset: usize, value: i32) -> ()
+Writes a 4\-byte integer.
+.TP
+.B write_u64_le(offset: usize, value: u64) -> ()
+.TQ
+.B write_u64_be(offset: usize, value: u64) -> ()
+.TQ
+.B write_i64_le(offset: usize, value: i64) -> ()
+.TQ
+.B write_i64_be(offset: usize, value: i64) -> ()
+Writes an 8\-byte integer.
+.TP
+.B write_f32_le(offset: usize, value: f32) -> ()
+.TQ
+.B write_f32_be(offset: usize, value: f32) -> ()
+Writes a 4\-byte IEEE 754 float.
+.TP
+.B write_f64_le(offset: usize, value: f64) -> ()
+.TQ
+.B write_f64_be(offset: usize, value: f64) -> ()
+Writes an 8\-byte IEEE 754 float.
+.TP
+.B len() -> i64
+How many bytes it covers.
+.TP
+.B address() -> ptr
+Where it starts.
+.TP
+.B slice(start: i64, end: i64) -> Result<BytesView, bytes::Error>
+The part from
+.I start
+up to
+.IR end :
+a view of the same memory.
+.TP
+.B to_bytes() -> bytes
+A copy of the bytes as they are now.
 .SH EXAMPLES
 .nf
 use std::assert;
