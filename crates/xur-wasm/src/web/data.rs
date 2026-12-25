@@ -1,6 +1,7 @@
 //! Helpers for looking at data: hex dumps, key/value tables and download
 //! links for files a script wrote.
 
+use xur::runtime::convert::native_object_to_record;
 use xur::runtime::registry::{ModuleBuilder, RawSig};
 use xur::runtime::{Context, RunResult, RuntimeError, TypeDesc, Value, lock};
 
@@ -172,8 +173,9 @@ fn hexdump(bytes: &[u8], base: u64, limit: usize) -> String {
     html
 }
 
-/// The entries of a map (sorted by key), the fields of a struct, or a list
-/// of `(key, value)` pairs, with keys as text.
+/// The entries of a map (sorted by key), the fields of a struct (a script's or
+/// a native one, such as a parsed file's header), or a list of `(key, value)`
+/// pairs, with keys as text.
 pub(super) fn pairs(cx: &mut dyn Context, value: &Value) -> RunResult<Vec<(String, Value)>> {
     match value {
         Value::Map(map) => {
@@ -192,6 +194,15 @@ pub(super) fn pairs(cx: &mut dyn Context, value: &Value) -> RunResult<Vec<(Strin
             .iter()
             .map(|(name, value)| (name.as_str().to_owned(), value.clone()))
             .collect()),
+        Value::Native(object) => {
+            let record = native_object_to_record(cx, object)?.ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "`web::kv`: {} has no fields to show",
+                    cx.describe_type(value)
+                ))
+            })?;
+            pairs(cx, &Value::record(record))
+        }
         Value::Adt(adt) => {
             let info = cx
                 .adt_info(adt.ctor)
@@ -263,6 +274,16 @@ mod tests {
         );
         let html = shown(r#"web::show(web::kv([("k", 3)]));"#);
         assert!(html.contains("<th>k</th><td>3</td>"), "{html}");
+        // A native struct's fields, and what has none.
+        let html = shown(
+            "let dll = std::re::pe::ImageDef::new_dll(std::re::pe::ImageFileMachine::Amd64).write().unwrap();
+             let pe = std::re::pe::PEFile::parse(dll).unwrap();
+             web::show(web::kv(pe.coff_header));",
+        );
+        assert!(
+            html.contains("<th>machine</th><td>ImageFileMachine::Amd64</td>"),
+            "{html}"
+        );
     }
 
     #[test]
