@@ -8,11 +8,15 @@
 //! the default action and raises the signal again.
 //!
 //! Everything the handler does is async-signal-safe: it formats into a
-//! buffer on its own stack and uses only `open`, `read`, `write`, `close`,
+//! buffer set aside for it and uses only `open`, `read`, `write`, `close`,
 //! `sigaction` and `raise`. It takes no lock and allocates nothing, so it
 //! is safe to run on a thread that faulted while holding the allocator's or
 //! the loader's lock. That rules out a symbolised backtrace; the report
 //! gives the faulting module and the offset in it instead, for `addr2line`.
+//!
+//! It runs on the thread's signal stack, which may be as small as 8 KiB, of
+//! which the kernel takes about 3.5 KiB to save the registers of a
+//! processor with AVX-512. So its buffers are not on that stack.
 
 #[cfg(unix)]
 pub(crate) use unix::install_crash_handler;
@@ -24,18 +28,22 @@ pub(crate) fn install_crash_handler() {}
 /// A fixed-size text buffer that formats without allocating. Text past its
 /// capacity is dropped.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) struct StackText<const CAPACITY: usize> {
+pub(crate) struct FixedText<const CAPACITY: usize> {
     bytes: [u8; CAPACITY],
     length: usize,
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
-impl<const CAPACITY: usize> StackText<CAPACITY> {
+impl<const CAPACITY: usize> FixedText<CAPACITY> {
     pub(crate) const fn new() -> Self {
         Self {
             bytes: [0; CAPACITY],
             length: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.length = 0;
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -134,7 +142,7 @@ mod unix {
     use std::mem::MaybeUninit;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-    use super::StackText;
+    use super::FixedText;
 
     /// The signals a crash is reported for.
     const CRASH_SIGNALS: [libc::c_int; 3] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT];
@@ -163,13 +171,54 @@ mod unix {
     }
 
     /// One slot per signal a handler was installed for: the crash signals,
-    /// and one more for a test's.
-    static PREVIOUS: [Previous; 4] = [
-        Previous::free(),
-        Previous::free(),
-        Previous::free(),
-        Previous::free(),
-    ];
+    /// and those the tests use.
+    static PREVIOUS: [Previous; CRASH_SIGNALS.len() + if cfg!(test) { 2 } else { 0 }] =
+        [const { Previous::free() }; _];
+
+    /// What a report is made in.
+    struct ReportBuffers {
+        text: FixedText<2048>,
+        /// The bytes read of `/proc/self/maps` that are not yet parsed.
+        maps: [u8; 1024],
+    }
+
+    /// Buffers for one report at a time.
+    struct ReportSlot {
+        taken: AtomicBool,
+        buffers: UnsafeCell<ReportBuffers>,
+    }
+
+    // SAFETY: `buffers` is only used by the handler that set `taken`.
+    unsafe impl Sync for ReportSlot {}
+
+    /// Enough for a few threads to fault at once, or for a fault while
+    /// reporting one.
+    static REPORT_SLOTS: [ReportSlot; 4] = [const {
+        ReportSlot {
+            taken: AtomicBool::new(false),
+            buffers: UnsafeCell::new(ReportBuffers {
+                text: FixedText::new(),
+                maps: [0; 1024],
+            }),
+        }
+    }; 4];
+
+    /// Runs `make_report` with a free slot's buffers, the text empty; `false`
+    /// if every slot is taken.
+    fn with_report_buffers(make_report: impl FnOnce(&mut ReportBuffers)) -> bool {
+        let Some(slot) = REPORT_SLOTS
+            .iter()
+            .find(|slot| !slot.taken.swap(true, Ordering::Acquire))
+        else {
+            return false;
+        };
+        // SAFETY: the slot was free and is marked taken until the end.
+        let buffers = unsafe { &mut *slot.buffers.get() };
+        buffers.text.clear();
+        make_report(buffers);
+        slot.taken.store(false, Ordering::Release);
+        true
+    }
 
     /// What handled `signal` before the stub's handler.
     fn previous_action(signal: libc::c_int) -> Option<libc::sigaction> {
@@ -254,7 +303,7 @@ mod unix {
     /// Appends the argument and frame registers to `text`; gives the
     /// faulting instruction's address.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn push_registers<const N: usize>(text: &mut StackText<N>, context: *mut libc::c_void) -> u64 {
+    fn push_registers<const N: usize>(text: &mut FixedText<N>, context: *mut libc::c_void) -> u64 {
         if context.is_null() {
             return 0;
         }
@@ -287,7 +336,7 @@ mod unix {
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     fn push_registers<const N: usize>(
-        _text: &mut StackText<N>,
+        _text: &mut FixedText<N>,
         _context: *mut libc::c_void,
     ) -> u64 {
         0
@@ -295,9 +344,9 @@ mod unix {
 
     /// Appends the module `address` is in, its base and the address's
     /// offset in the module's file, read from `/proc/self/maps` with raw
-    /// system calls.
+    /// system calls, `line` being where it is read to.
     #[cfg(target_os = "linux")]
-    fn push_module<const N: usize>(text: &mut StackText<N>, address: u64) {
+    fn push_module<const N: usize>(text: &mut FixedText<N>, line: &mut [u8], address: u64) {
         // SAFETY: the path is a NUL-terminated string.
         let maps = unsafe { libc::open(c"/proc/self/maps".as_ptr(), libc::O_RDONLY) };
         if maps < 0 {
@@ -305,7 +354,6 @@ mod unix {
         }
         // One line at a time: `line` holds the bytes read that are not yet
         // parsed. A line longer than the buffer is skipped.
-        let mut line = [0u8; 1024];
         let mut held = 0usize;
         let mut skipping = false;
         let mut found = false;
@@ -360,23 +408,18 @@ mod unix {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn push_module<const N: usize>(_text: &mut StackText<N>, _address: u64) {}
+    fn push_module<const N: usize>(_text: &mut FixedText<N>, _line: &mut [u8], _address: u64) {}
 
-    /// Reports the signal, then passes it to what handled it before: the
-    /// previous handler if there was one, the default action otherwise.
-    ///
-    /// # Safety
-    /// Only for the kernel to call, as an `SA_SIGINFO` signal handler.
-    unsafe extern "C" fn crash_signal_handler(
+    /// Writes the report of a signal the kernel gave the handler.
+    #[inline(never)]
+    fn report_signal(
+        buffers: &mut ReportBuffers,
         signal: libc::c_int,
         info: *mut libc::siginfo_t,
         context: *mut libc::c_void,
+        passes_on: bool,
     ) {
-        let previous = previous_action(signal);
-        let handler = previous.map_or(libc::SIG_DFL, |action| action.sa_sigaction);
-        let passes_on = handler != libc::SIG_DFL && handler != libc::SIG_IGN;
-
-        let mut text = StackText::<2048>::new();
+        let ReportBuffers { text, maps } = buffers;
         text.push_str("\n[xur-stub] ");
         if !passes_on {
             text.push_str("CRASH: ");
@@ -399,12 +442,12 @@ mod unix {
             text.push_str(" (passed to the handler installed before the stub)");
         }
         text.push_str("\n");
-        let instruction = push_registers(&mut text, context);
+        let instruction = push_registers(text, context);
         if instruction != 0 {
             text.push_str("[xur-stub]   rip=");
             text.push_hex(instruction);
             text.push_str("\n");
-            push_module(&mut text, instruction);
+            push_module(text, maps, instruction);
         }
         #[cfg(feature = "hooking")]
         {
@@ -414,6 +457,28 @@ mod unix {
             }
         }
         report(text.as_bytes());
+    }
+
+    /// Reports the signal, then passes it to what handled it before: the
+    /// previous handler if there was one, the default action otherwise.
+    ///
+    /// # Safety
+    /// Only for the kernel to call, as an `SA_SIGINFO` signal handler.
+    unsafe extern "C" fn crash_signal_handler(
+        signal: libc::c_int,
+        info: *mut libc::siginfo_t,
+        context: *mut libc::c_void,
+    ) {
+        let previous = previous_action(signal);
+        let handler = previous.map_or(libc::SIG_DFL, |action| action.sa_sigaction);
+        let passes_on = handler != libc::SIG_DFL && handler != libc::SIG_IGN;
+
+        // Done with its buffers and its stack before the signal is passed on:
+        // the handler that gets it runs on what is left of the same stack.
+        if !with_report_buffers(|buffers| report_signal(buffers, signal, info, context, passes_on))
+        {
+            report(b"\n[xur-stub] one more signal, while others are being reported\n");
+        }
 
         match previous {
             Some(action) if passes_on => {
@@ -489,6 +554,54 @@ mod unix {
             unsafe { libc::raise(signal) };
             assert_eq!(EARLIER_HANDLER_RUNS.load(Ordering::Relaxed), 2);
         }
+
+        extern "C" fn does_nothing(_signal: libc::c_int) {}
+
+        /// The bytes of its signal stack a thread uses to handle `signal`.
+        fn signal_stack_used(signal: libc::c_int) -> usize {
+            const UNUSED: u8 = 0xA5;
+            let handle = move || {
+                let mut stack = vec![UNUSED; 256 * 1024];
+                let ours = libc::stack_t {
+                    ss_sp: stack.as_mut_ptr().cast(),
+                    ss_flags: 0,
+                    ss_size: stack.len(),
+                };
+                // SAFETY: `stack` outlives its use: the thread's own signal
+                // stack is put back before it is read and dropped.
+                unsafe {
+                    let mut own: libc::stack_t = std::mem::zeroed();
+                    assert_eq!(libc::sigaltstack(&ours, &mut own), 0);
+                    libc::raise(signal);
+                    assert_eq!(libc::sigaltstack(&own, std::ptr::null_mut()), 0);
+                }
+                stack.len() - stack.iter().position(|&byte| byte != UNUSED).unwrap()
+            };
+            std::thread::spawn(handle).join().unwrap()
+        }
+
+        #[test]
+        fn the_handler_leaves_a_small_signal_stack_room() {
+            // Signals nothing else in the tests uses.
+            let (plain, reported) = (libc::SIGUSR1, libc::SIGWINCH);
+            for signal in [plain, reported] {
+                // SAFETY: installs an `extern "C"` handler of the plain
+                // signature for a signal the test owns.
+                unsafe {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = does_nothing as *const () as usize;
+                    action.sa_flags = libc::SA_ONSTACK;
+                    libc::sigemptyset(&mut action.sa_mask);
+                    assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+                }
+            }
+            assert!(install_for(reported));
+            // What the kernel saves differs between processors, so it is
+            // measured and left out. With AVX-512 it is about 3.5 KiB of a
+            // stack of 8 KiB.
+            let handler = signal_stack_used(reported) - signal_stack_used(plain);
+            assert!(handler <= 3072, "the handler used {handler} bytes");
+        }
     }
 }
 
@@ -497,15 +610,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_formats_on_the_stack_and_drops_what_does_not_fit() {
-        let mut text = StackText::<16>::new();
+    fn text_formats_in_place_and_drops_what_does_not_fit() {
+        let mut text = FixedText::<16>::new();
         text.push_str("rip=");
         text.push_hex(0x7f00_1234);
         assert_eq!(text.as_bytes(), b"rip=0x7f001234");
         text.push_hex(0);
         assert_eq!(text.as_bytes(), b"rip=0x7f0012340x");
 
-        let mut widest = StackText::<32>::new();
+        let mut widest = FixedText::<32>::new();
         widest.push_hex(u64::MAX);
         assert_eq!(widest.as_bytes(), b"0xffffffffffffffff");
     }
