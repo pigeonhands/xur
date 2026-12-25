@@ -33,8 +33,14 @@ impl UnjoinedThreadErrors {
         *crate::write(&self.sink) = Some(Arc::new(sink));
     }
 
-    /// Reports the error described as `error`.
+    /// Reports the error described as `error`, of a thread nothing joined.
     pub(crate) fn report(&self, error: &str) {
+        self.report_in("a thread nothing joined", error);
+    }
+
+    /// Reports the error described as `error`, raised in `place`: standard
+    /// error says so, the sink is given the error alone.
+    pub(crate) fn report_in(&self, place: &str, error: &str) {
         let sink = crate::read(&self.sink).clone();
         match sink {
             Some(sink) => sink(error),
@@ -42,7 +48,7 @@ impl UnjoinedThreadErrors {
                 let mut stderr = lock(&self.stderr);
                 // One write, so that no other line lands inside it. With
                 // standard error gone there is nowhere left to say so.
-                let line = format!("error in a thread nothing joined: {error}\n");
+                let line = format!("error in {place}: {error}\n");
                 let _ = stderr.write_all(line.as_bytes());
                 let _ = stderr.flush();
             }

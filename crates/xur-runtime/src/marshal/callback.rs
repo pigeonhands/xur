@@ -105,6 +105,12 @@ impl XurCallback {
         Arc::clone(&self.handle).call(&self.callee, args)
     }
 
+    /// Invokes the callback with `args`, as [`call`](Self::call) does. An
+    /// `Err(..)` it returns is an error too, with its `?` trace.
+    pub fn call_raising_err(&self, args: &[Value]) -> RunResult<Value> {
+        Arc::clone(&self.handle).call_raising_err(&self.callee, args)
+    }
+
     /// The callback's declared parameter types, when known (for building arguments).
     pub fn param_types(&self) -> Option<Vec<Option<xur_resolve::RtType>>> {
         self.handle.param_types(&self.callee)
@@ -130,6 +136,13 @@ impl XurCallback {
     /// reporting it where the native caller can't return it (a log, a UI label).
     pub fn describe_error(&self, error: &RuntimeError) -> String {
         describe_error(&*self.handle, error)
+    }
+
+    /// Reports an error the callback raised where nothing takes it: to the
+    /// host, as it takes the errors of threads nothing joined, or on the
+    /// program's standard error.
+    pub fn report_error(&self, error: &RuntimeError) {
+        self.handle.report_error(error);
     }
 
     /// The conversion context the callback was captured with, for converting

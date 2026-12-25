@@ -86,6 +86,14 @@ pub trait CallHandle: ConvertCx + Send + Sync {
     /// interpreter — this is why `call_handle` can return the shared `Arc` directly,
     /// with no extra wrapper allocation.
     fn call(self: Arc<Self>, callee: &Value, args: &[Value]) -> RunResult<Value>;
+    /// [`call`](Self::call), with an `Err(..)` the callable returns made the
+    /// error it holds, for callers that have no use for a script's `Result`.
+    fn call_raising_err(self: Arc<Self>, callee: &Value, args: &[Value]) -> RunResult<Value>;
+    /// Reports `error`, raised by a callable that native code called where no
+    /// script is waiting for the result: to the host, or on standard error.
+    fn report_error(&self, error: &RuntimeError) {
+        eprintln!("error in a callback: {}", error.message());
+    }
     /// The callable's declared parameter types, one per parameter (`None` where a
     /// type was left to be inferred); `None` if `callee` isn't callable or its
     /// types are unavailable. For callers that build arguments dynamically.

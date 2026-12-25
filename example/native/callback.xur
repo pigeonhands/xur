@@ -1,0 +1,61 @@
+// Give native code a function pointer that runs a script function.
+//
+//     xur run example/native/callback.xur
+//
+// native::callback::<fn(A, ..) -> R>(function) makes the pointer; pass the
+// Callback itself where a function takes one. A runtime error in the script
+// function is raised by the `call` that ran it, once the native function has
+// returned.
+
+use std::assert;
+use std::env;
+use std::io;
+use std::native;
+use std::native::Type;
+
+fn main() -> Result<()> {
+    // The library name is Linux-specific, so skip gracefully elsewhere.
+    match env::os() {
+        env::Os::Linux => {}
+        other => {
+            io::println("native/callback is linux-only; skipping on {}", other);
+            return Ok(());
+        }
+    }
+
+    let libc = native::open("libc.so.6")?;
+
+    // void qsort(void *base, size_t count, size_t size,
+    //            int (*compare)(const void *, const void *));
+    let qsort = libc.bind::<fn(bytes, usize, usize, *u8)>("qsort")?;
+    let letters = b"native";
+    let compare = native::callback::<fn(*u8, *u8) -> i32>(|a, b| {
+        native::read(Type::U8, a) - native::read(Type::U8, b)
+    })?;
+    qsort.call(letters, letters.len(), 1, compare);
+    io::println("sorted: {}", letters);
+    assert::is_eq(letters, b"aeintv");
+
+    // The signature can be a value too, built at runtime.
+    let signature = native::Signature::builder()
+        .arg(Type::I32)
+        .ret(Type::I32)
+        .build()?;
+    let double = native::Callback::new(signature, |number| number * 2)?;
+    io::println("{} at a nonzero address: {}", double.signature(), double.address() != 0);
+    io::println("double(21) = {}", native::bind_at::<fn(i32) -> i32>(double.address()).call(21));
+
+    // A Callback's pointer is valid while the Callback is. Native code that
+    // keeps the pointer for later, such as an event handler, needs leak().
+    let kept = double.leak();
+    io::println("still callable: {}", native::bind_at::<fn(i32) -> i32>(kept).call(4));
+
+    // The function can use `?`: an Err it returns stops the script at the
+    // `call`, as a runtime error in it does.
+    let toupper = native::callback::<fn(i32) -> i32>(|letter| -> Result<i32> {
+        Ok(libc.bind::<fn(i32) -> i32>("toupper")?.call(letter))
+    })?;
+    io::println("toupper(97) = {}", native::bind_at::<fn(i32) -> i32>(toupper.address()).call(97));
+
+    Ok(())
+}

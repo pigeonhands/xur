@@ -339,6 +339,10 @@ impl Vm {
     /// instruction budget is not reported. `sink` runs on whichever thread
     /// that is, and must not run code in this `Vm`.
     ///
+    /// It is also given the errors of script functions that native code
+    /// called with no script waiting for them, such as a
+    /// `std::native::Callback` run by a thread of a native library.
+    ///
     /// ```
     /// # use xur_vm::Vm;
     /// fn log_thread_errors(vm: &Vm) {
@@ -623,15 +627,29 @@ thread_local! {
 
 impl xur_runtime::convert::CallHandle for Shared {
     fn call(self: Arc<Self>, callee: &Value, args: &[Value]) -> RunResult<Value> {
-        // Reuse a per-thread register-file pool across calls. The borrows are short
-        // (never held across the call), so a reentrant call safely takes the
-        // then-empty pool and restores its own; we keep the larger pool.
-        let pool = CALL_POOL.with(|c| std::mem::take(&mut *c.borrow_mut()));
-        let mut interp = Interp::new_pooled(&self, pool);
-        let result = interp.call_value(callee, args, Vec::new(), xur_span::Span::default());
-        let pool = interp.into_pool();
-        CALL_POOL.with(|c| c.borrow_mut().keep(pool));
-        result
+        self.with_pooled_interp(|interp| {
+            interp.call_value(callee, args, Vec::new(), xur_span::Span::default())
+        })
+    }
+
+    fn call_raising_err(self: Arc<Self>, callee: &Value, args: &[Value]) -> RunResult<Value> {
+        self.with_pooled_interp(|interp| {
+            let returned =
+                interp.call_value(callee, args, Vec::new(), xur_span::Span::default())?;
+            match interp.returned_error(&returned, str::to_owned) {
+                Some(error) => Err(error),
+                None => Ok(returned),
+            }
+        })
+    }
+
+    fn report_error(&self, error: &RuntimeError) {
+        // The program was stopped from outside, and the callback with it.
+        if error.kind() != xur_runtime::RuntimeErrorKind::Interrupted {
+            let described = xur_runtime::marshal::describe_error(self, error);
+            self.unjoined_thread_errors
+                .report_in("a callback", &described);
+        }
     }
 
     fn param_types(&self, callee: &Value) -> Option<Vec<Option<xur_bytecode::RtType>>> {
@@ -717,6 +735,20 @@ pub(crate) fn write<T: ?Sized>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 }
 
 impl Shared {
+    /// Runs `run` with an interpreter of its own, for a call that comes from
+    /// outside any running one.
+    fn with_pooled_interp<R>(self: &Arc<Self>, run: impl FnOnce(&mut Interp) -> R) -> R {
+        // Reuse a per-thread register-file pool across calls. The borrows are short
+        // (never held across the call), so a reentrant call safely takes the
+        // then-empty pool and restores its own; we keep the larger pool.
+        let pool = CALL_POOL.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        let mut interp = Interp::new_pooled(self, pool);
+        let result = run(&mut interp);
+        let pool = interp.into_pool();
+        CALL_POOL.with(|c| c.borrow_mut().keep(pool));
+        result
+    }
+
     /// Runs `inspect` on the program and the index of its items.
     pub(crate) fn with_world<R>(&self, inspect: impl FnOnce(&Program, &ItemIndex) -> R) -> R {
         let world = self.world.read();

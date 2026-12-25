@@ -9,6 +9,7 @@ use xur_runtime::convert::ConvertCx;
 use xur_runtime::marshal::IntoXurValue;
 use xur_runtime::{FloatValue, IntValue, RunResult, RuntimeError, Value, lock};
 
+use super::callback::{Callback, NativeCall};
 use super::structs::StructValue;
 use super::{Func, ffi};
 
@@ -111,14 +112,14 @@ fn to_native<'call>(
         Value::Int(number) => int_to_native(number.to_i128(), declared.unwrap_or(&ffi::Type::I64))?,
         Value::Bytes(buffer) => ffi::Value::Ptr(buffers.bytes_pointer(buffer)),
         Value::Ptr(address) => ffi::Value::Ptr(*address as usize as *mut c_void),
-        Value::Native(object) => match object.with::<StructValue, _>(|value| value.0.clone()) {
-            Some(value) => ffi::Value::Struct(value),
-            None => {
-                return Err(RuntimeError::new(
-                    "cannot pass this object to a native function",
-                ));
-            }
-        },
+        Value::Native(object) => {
+            let structure = object.with(|value: &StructValue| ffi::Value::Struct(value.0.clone()));
+            // The caller holds the callback in its arguments for the call.
+            let callback = || object.with(|value: &Callback| ffi::Value::Ptr(value.pointer()));
+            structure
+                .or_else(callback)
+                .ok_or_else(|| RuntimeError::new("cannot pass this object to a native function"))?
+        }
         other => {
             return Err(RuntimeError::new(format!(
                 "cannot pass a {} to a native function",
@@ -207,7 +208,8 @@ pub(super) fn is_bool(ty: &RtType) -> bool {
 }
 
 /// Shared body of `call` / `call_variadic`: marshal the trailing args against
-/// the function's fixed parameter types and invoke it.
+/// the function's fixed parameter types and invoke it. An error raised in a
+/// [`Callback`] it ran is the call's.
 pub(super) fn do_call(cx: &dyn ConvertCx, args: &[Value], variadic: bool) -> RunResult<Value> {
     let func = args
         .first()
@@ -219,6 +221,7 @@ pub(super) fn do_call(cx: &dyn ConvertCx, args: &[Value], variadic: bool) -> Run
     for (index, argument) in args[1..].iter().enumerate() {
         natives.push(to_native(argument, declared.get(index), &mut buffers)?);
     }
+    let call = NativeCall::enter();
     // SAFETY: the script declared the signature and vouches for it, as the
     // module's contract says. Every pointer argument made here points into
     // `buffers`, which lives (and keeps each `bytes` buffer locked, so it is
@@ -229,8 +232,9 @@ pub(super) fn do_call(cx: &dyn ConvertCx, args: &[Value], variadic: bool) -> Run
         } else {
             func.function.call_values(&natives)
         }
-    }
-    .map_err(|error| RuntimeError::new(error.to_string()))?;
+    };
     drop(buffers);
+    call.finish()?;
+    let returned = returned.map_err(|error| RuntimeError::new(error.to_string()))?;
     from_native(cx, returned, func.returns_bool)
 }

@@ -400,7 +400,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::hash`    | `crc32`, `sha256`, `sha256_bytes`, `md5`                                 |
 | `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page` |
 | `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic               |
-| `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), variadic functions are prepared with `with_variadic_types`, a `Signature` is a value, `struct_layout`/`Type.layout` give C layouts, `read`/`write` one native value at an address, `find`/`find_symbol`/`loaded_libraries`/`mapped_libraries`/`containing` look things up without loading |
+| `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), variadic functions are prepared with `with_variadic_types`, a `Signature` is a value, `struct_layout`/`Type.layout` give C layouts, `read`/`write` one native value at an address, `find`/`find_symbol`/`loaded_libraries`/`mapped_libraries`/`containing` look things up without loading; `callback::<fn(..)->..>(f)` is a function pointer that runs a script function, for native code that takes one (a `qsort` comparison, an event handler) |
 | `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variant`, `has_field`, `has_method`; `layout::<T>()`, `Layout` |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
 | `std::cell`    | `new(value)`: a `Cell` shared between closures and threads, with `get` and `set` |
@@ -527,6 +527,7 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/il2cpp_disasm.xur`](example/re/dotnet/il2cpp_disasm.xur) | disassembling the methods of a Unity Il2Cpp game binary |
 | [`re/dotnet/il2cpp_proxy.xur`](example/re/dotnet/il2cpp_proxy.xur) | typed proxies for game classes with `#[il2cpp_proxy]` |
 | [`native/call_libc.xur`](example/native/call_libc.xur) | calling functions in a native shared library |
+| [`native/callback.xur`](example/native/callback.xur) | passing script functions to native code as function pointers |
 | [`cell/shared_state.xur`](example/cell/shared_state.xur) | state shared between closures and threads with cells |
 | [`decimal/decimal.xur`](example/decimal/decimal.xur) | exact decimal arithmetic |
 | [`bytes/bytes.xur`](example/bytes/bytes.xur) | building and parsing a binary format with `bytes` |

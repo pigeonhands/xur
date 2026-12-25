@@ -237,6 +237,20 @@ directly and
 on failure: a bare address has no \(lqnot found\(rq to recover from, so every
 failure \(em a malformed turbofish, an un-representable type, a bad signature \(em
 is a bug.
+.TP
+.B callback::<fn(A, ..) -> R>(function: fn, conv?: CallConv) -> Result<Callback>
+A native function pointer that runs the script function
+.IR function ,
+its signature given in the turbofish as for
+.BR bind .
+A
+.B str
+or
+.B bytes
+is refused there: native code passes a pointer, declared
+.BR *u8 .
+See
+.BR "Callback METHODS" .
 .SH "Lib METHODS"
 .TP
 .B bind::<fn(A, ..) -> R>(name: str) -> Result<Func>
@@ -400,6 +414,10 @@ a struct to a
 .BR StructValue ,
 void to
 .BR () ).
+A
+.B Callback
+is passed as its function pointer. A runtime error in a callback the function
+ran is raised by the call.
 .TP
 .B call_variadic(args...) -> value
 As
@@ -441,6 +459,74 @@ A builder that starts from this function: the same address, signature and
 flavor, to change and build again. A function from a
 .B bool
 turbofish gives a builder whose return type is the one\-byte integer.
+.SH "Callback METHODS"
+A script function as a native function pointer, made by
+.B callback
+or
+.BR Callback::new .
+Give the
+.B Callback
+itself to
+.B call
+where a function takes a pointer:
+.PP
+.nf
+let qsort = libc.bind::<fn(bytes, usize, usize, *u8)>("qsort")?;
+let compare = native::callback::<fn(*u8, *u8) -> i32>(|a, b| {
+    native::read(Type::U8, a) - native::read(Type::U8, b)
+})?;
+qsort.call(letters, letters.len(), 1, compare);
+.fi
+.PP
+The script function is given each argument at its declared type, and what it
+returns must be a value of the declared return type;
+.B Ok(value)
+counts as
+.IR value ,
+so that it can use
+.BR ? .
+Native code may call it on any thread.
+.PP
+A runtime error in the script function, or an
+.B Err
+it returns, cannot stop the native code that called it. The callback returns
+zero, further callbacks of the same native call return zero without running,
+and
+.B call
+raises the error once the native function returns. With no
+.B call
+on that thread to raise it, such as on a thread native code started, the error
+is reported on standard error, and in a script the stub runs to the stub's log.
+.PP
+The pointer is valid while the
+.B Callback
+is: native code that calls it later crashes the process. Use
+.B leak
+for a pointer native code keeps. A
+.B bytes
+argument is locked for the whole call it is given to, so a callback run by that
+call must read it through the pointers it receives: using the
+.B bytes
+value itself waits forever.
+.TP
+.B Callback::new(signature: Signature, function: fn, flavor?: Flavor) -> Result<Callback>
+A callback of a signature built at runtime, called by code of
+.IR flavor 's
+compiler (default: this platform's).
+.B Err
+for a variadic signature.
+.TP
+.B address() -> u64
+The function pointer.
+.TP
+.B leak() -> u64
+The function pointer, kept valid for the rest of the process.
+.TP
+.B signature() -> Signature
+The callback's signature.
+.TP
+.B flavor() -> Flavor
+The compiler family its callers are of.
 .SH "Signature"
 A checked function signature as a value. Two signatures alike are equal, and
 one prints as C declares it.
@@ -749,6 +835,8 @@ on this flavor.
 .SH EXAMPLES
 See
 .B example/native/call_libc.xur
+and
+.B example/native/callback.xur
 in the xur source tree.
 .SH SEE ALSO
 .BR xur.std (7),

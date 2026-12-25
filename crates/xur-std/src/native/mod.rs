@@ -46,8 +46,10 @@
 //! values are [`StructValue`]s. Loaded libraries and symbols are found, with
 //! nothing opened, by the functions in `library.rs`. A [`Signature`] is a
 //! value of its own (`signature.rs`), and `memory.rs` reads and writes one
-//! native value at an address.
+//! native value at an address. A [`Callback`] (`callback.rs`) is a function
+//! pointer that runs a script function, for native code that takes one.
 
+mod callback;
 mod library;
 mod marshal;
 mod memory;
@@ -66,6 +68,7 @@ use xur_runtime::{Context, OptionalArg, Registry, RunResult, RuntimeError, Value
 use ::native as ffi;
 use xur_runtime::TypeDesc;
 
+pub use callback::Callback;
 pub use library::{Address, ModuleInfo};
 use marshal::{do_call, is_bool, rt_to_native_type};
 pub use signature::{Signature, SignatureBuilder};
@@ -221,6 +224,7 @@ fn call_arguments() -> TypeDesc {
         TypeDesc::BYTES,
         TypeDesc::PTR,
         TypeDesc::Shape(<StructValue as facet::Facet>::SHAPE),
+        TypeDesc::Shape(<Callback as facet::Facet>::SHAPE),
     ])
 }
 
@@ -491,4 +495,5 @@ pub(crate) fn register(registry: &Registry) {
         );
     }
     signature::register(&mut m);
+    callback::register(&mut m);
 }

@@ -27,6 +27,14 @@ impl Write for Output {
 /// Runs `source` as the program's only file over `registry`, returning what
 /// it printed, or the runtime error's message.
 pub fn run_with(registry: xur_runtime::Registry, source: &str) -> Result<String, String> {
+    run_capturing(registry, source).0
+}
+
+/// `run_with`, and what the program wrote to its standard error.
+pub fn run_capturing(
+    registry: xur_runtime::Registry,
+    source: &str,
+) -> (Result<String, String>, String) {
     let registry = Arc::new(registry);
     let loader = MemoryFileLoader::new([("main.xur", source)]);
     let (program, diagnostics) = Program::load(
@@ -40,11 +48,14 @@ pub fn run_with(registry: xur_runtime::Registry, source: &str) -> Result<String,
     assert!(diagnostics.is_empty(), "{messages:?}");
     let output = Output::default();
     let vm = Vm::new(program, registry, Box::new(output.clone()));
+    let errors = Output::default();
+    vm.set_stderr(Box::new(errors.clone()));
     let result = vm.run_main();
-    let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-    result
-        .map(|_| printed)
-        .map_err(|error| error.into_message())
+    let text = |output: &Output| String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let result = result
+        .map(|_| text(&output))
+        .map_err(|error| error.into_message());
+    (result, text(&errors))
 }
 
 /// `run_with` over the standard library alone.
