@@ -13,6 +13,7 @@
 //!     #[field(offset = 8)] len: u16   // placed at this offset
 //!     #[field(size = 16)] name: bytes // a fixed number of raw bytes
 //!     inner: Other                    // another struct, laid out inside
+//!     next: *Header                   // a pointer, 8 bytes
 //! }
 //! ```
 //!
@@ -22,18 +23,21 @@
 //! Layout::new("Header").field("magic", "u32").field_at("len", "u16", 8).big_endian()
 //! ```
 
+#[cfg(feature = "mem-native")]
+pub(crate) mod memory;
+
 use std::sync::Arc;
 
 use crate::describe::Record as RecordDesc;
 use facet::Facet;
 use xur_ast::{Attribute, LitKind};
-use xur_resolve::{DefId, NormalizedArgument, NormalizedAttr};
+use xur_resolve::{DefId, NormalizedArgument, NormalizedAttr, RtType};
 use xur_runtime::convert::into_value;
 use xur_runtime::desc::ListOf;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{
-    AdtInfo, Context, Dyn, IntValue, Record, Res, RunResult, RuntimeError, TypeDesc, TypeRef,
-    Value, XurBytes, lock,
+    AdtInfo, Context, Dyn, IntValue, Pointee, Pointer, Record, Res, RunResult, RuntimeError,
+    TypeDesc, TypeRef, Value, XurBytes, lock,
 };
 use xur_span::Symbol;
 
@@ -76,10 +80,17 @@ struct Field {
 
 #[derive(Clone)]
 enum Kind {
-    Int { size: usize, signed: bool },
-    Float { size: usize },
+    Int {
+        size: usize,
+        signed: bool,
+    },
+    Float {
+        size: usize,
+    },
     Bool,
     Bytes(usize),
+    /// A pointer, of this pointer type.
+    Pointer(RtType),
     Struct(Layout),
 }
 
@@ -99,14 +110,17 @@ impl Kind {
             "f32" => Some(Self::Float { size: 4 }),
             "f64" => Some(Self::Float { size: 8 }),
             "bool" => Some(Self::Bool),
+            "ptr" => Some(Self::Pointer(RtType::Ptr(Box::new(RtType::Any)))),
             _ => None,
         }
     }
 
-    fn from_rt_type(ty: &xur_resolve::RtType) -> Option<Self> {
-        use xur_resolve::{PrimTy, RtType};
-        let RtType::Prim(p) = ty else {
-            return None;
+    fn from_rt_type(ty: &RtType) -> Option<Self> {
+        use xur_resolve::PrimTy;
+        let p = match ty {
+            RtType::Prim(p) => p,
+            RtType::Ptr(_) => return Some(Self::Pointer(ty.clone())),
+            _ => return None,
         };
         match p {
             PrimTy::Bool => Some(Self::Bool),
@@ -124,6 +138,7 @@ impl Kind {
         match self {
             Self::Int { size, .. } | Self::Float { size } | Self::Bytes(size) => *size,
             Self::Bool => 1,
+            Self::Pointer(_) => 8,
             Self::Struct(layout) => layout.0.size,
         }
     }
@@ -132,6 +147,7 @@ impl Kind {
         match self {
             Self::Int { size, .. } | Self::Float { size } => *size,
             Self::Bool | Self::Bytes(_) => 1,
+            Self::Pointer(_) => 8,
             Self::Struct(layout) => layout.0.align,
         }
     }
@@ -144,12 +160,13 @@ impl Kind {
             Self::Float { size } => format!("f{}", size * 8),
             Self::Bool => "bool".to_owned(),
             Self::Bytes(len) => format!("bytes[{len}]"),
+            Self::Pointer(ty) => ty.to_string(),
             Self::Struct(layout) => layout.0.name.clone(),
         }
     }
 
-    fn to_rt_type(&self) -> xur_resolve::RtType {
-        use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
+    fn to_rt_type(&self) -> RtType {
+        use xur_resolve::{FloatKind, IntKind, PrimTy};
         match self {
             Self::Bool => RtType::Prim(PrimTy::Bool),
             &Self::Float { size } => RtType::from(if size <= 4 {
@@ -168,6 +185,7 @@ impl Kind {
                 _ => IntKind::I64,
             }),
             Self::Bytes(_) => RtType::Prim(PrimTy::Bytes),
+            Self::Pointer(ty) => ty.clone(),
             Self::Struct(_) => RtType::Any,
         }
     }
@@ -298,16 +316,13 @@ impl Layout {
     fn read_field(&self, field: &Field, data: &[u8], at: usize) -> RunResult<Value> {
         let raw = &data[at..at + field.kind.size()];
         Ok(match &field.kind {
-            Kind::Int { signed, .. } => {
-                let mut buf = [0u8; 8];
-                let value = if self.0.big_endian {
-                    buf[8 - raw.len()..].copy_from_slice(raw);
-                    u64::from_be_bytes(buf)
-                } else {
-                    buf[..raw.len()].copy_from_slice(raw);
-                    u64::from_le_bytes(buf)
+            Kind::Int { signed, .. } => Value::Int(read_int(self.integer(raw), raw.len(), *signed)),
+            Kind::Pointer(ty) => {
+                let pointee = match ty {
+                    RtType::Ptr(pointee) => Pointee::of(pointee),
+                    _ => Pointee::Unknown,
                 };
-                Value::Int(read_int(value, raw.len(), *signed))
+                Value::Ptr(Pointer::untyped(self.integer(raw)).typed(pointee))
             }
             Kind::Float { size } => {
                 let mut raw = raw.to_vec();
@@ -327,6 +342,19 @@ impl Layout {
             Kind::Bytes(_) => Value::bytes(raw.to_vec()),
             Kind::Struct(layout) => layout.read(data, at)?,
         })
+    }
+
+    /// The unsigned integer `raw` holds, at most 8 bytes in the layout's
+    /// byte order.
+    fn integer(&self, raw: &[u8]) -> u64 {
+        let mut buf = [0u8; 8];
+        if self.0.big_endian {
+            buf[8 - raw.len()..].copy_from_slice(raw);
+            u64::from_be_bytes(buf)
+        } else {
+            buf[..raw.len()].copy_from_slice(raw);
+            u64::from_le_bytes(buf)
+        }
     }
 
     /// Writes the fields of `value` at `offset` in `data`, leaving padding
@@ -352,53 +380,61 @@ impl Layout {
         for field in &self.0.fields {
             let field_value = cx.field(value, &field.name)?;
             let at = offset + field.offset;
-            let size = field.kind.size();
-            let raw = match (&field.kind, &field_value) {
-                (Kind::Int { size, signed }, Value::Int(i)) => {
-                    if !int_fits(i, *size, *signed) {
-                        return Err(RuntimeError::new(format!(
-                            "{i} does not fit in field `{}` ({})",
-                            field.name,
-                            field.kind.name()
-                        )));
-                    }
-                    let v = i.to_i128();
-                    let bytes = (v as i64).to_le_bytes();
-                    self.ordered(&bytes[..*size])
-                }
-                (Kind::Float { size: 4 }, Value::Float(f)) => {
-                    self.ordered(&f.as_f32().to_le_bytes())
-                }
-                (Kind::Float { .. }, Value::Float(f)) => self.ordered(&f.as_f64().to_le_bytes()),
-                (Kind::Bool, &Value::Bool(b)) => vec![b.into()],
-                (Kind::Bytes(len), Value::Bytes(bytes)) => {
-                    let mut bytes = lock(bytes).clone();
-                    if bytes.len() > *len {
-                        return Err(RuntimeError::new(format!(
-                            "field `{}` holds {len} byte(s), not {}",
-                            field.name,
-                            bytes.len()
-                        )));
-                    }
-                    bytes.resize(*len, 0);
-                    bytes
-                }
-                (Kind::Struct(layout), inner) => {
-                    layout.write(cx, data, at, inner)?;
-                    continue;
-                }
-                (kind, other) => {
-                    return Err(RuntimeError::new(format!(
-                        "field `{}` is a {}, but the value is {}",
-                        field.name,
-                        kind.name(),
-                        cx.describe_type(other)
-                    )));
-                }
-            };
-            data[at..at + size].copy_from_slice(&raw);
+            if let Kind::Struct(layout) = &field.kind {
+                layout.write(cx, data, at, &field_value)?;
+                continue;
+            }
+            let raw = self.encode(field, &field_value, |value| cx.describe_type(value))?;
+            data[at..at + raw.len()].copy_from_slice(&raw);
         }
         Ok(())
+    }
+
+    /// The bytes of `value` as `field`, which is not a struct. `describe`
+    /// names the type of a value that isn't one of the field's.
+    fn encode(
+        &self,
+        field: &Field,
+        value: &Value,
+        describe: impl FnOnce(&Value) -> String,
+    ) -> RunResult<Vec<u8>> {
+        Ok(match (&field.kind, value) {
+            (Kind::Int { size, signed }, Value::Int(i)) => {
+                if !int_fits(i, *size, *signed) {
+                    return Err(RuntimeError::new(format!(
+                        "{i} does not fit in field `{}` ({})",
+                        field.name,
+                        field.kind.name()
+                    )));
+                }
+                let bytes = (i.to_i128() as i64).to_le_bytes();
+                self.ordered(&bytes[..*size])
+            }
+            (Kind::Float { size: 4 }, Value::Float(f)) => self.ordered(&f.as_f32().to_le_bytes()),
+            (Kind::Float { .. }, Value::Float(f)) => self.ordered(&f.as_f64().to_le_bytes()),
+            (Kind::Bool, &Value::Bool(b)) => vec![b.into()],
+            (Kind::Pointer(_), Value::Ptr(pointer)) => self.ordered(&pointer.address.to_le_bytes()),
+            (Kind::Bytes(len), Value::Bytes(bytes)) => {
+                let mut bytes = lock(bytes).clone();
+                if bytes.len() > *len {
+                    return Err(RuntimeError::new(format!(
+                        "field `{}` holds {len} byte(s), not {}",
+                        field.name,
+                        bytes.len()
+                    )));
+                }
+                bytes.resize(*len, 0);
+                bytes
+            }
+            (kind, other) => {
+                return Err(RuntimeError::new(format!(
+                    "field `{}` is a {}, but the value is {}",
+                    field.name,
+                    kind.name(),
+                    describe(other)
+                )));
+            }
+        })
     }
 
     /// Little-endian bytes in the layout's byte order.
@@ -557,6 +593,10 @@ fn field_kind(
     }
     if let Some(kind) = Kind::primitive(&ty.name) {
         return Ok(kind);
+    }
+    // Only the pointer is laid out, so a struct can point at its own type.
+    if let Some(pointer @ RtType::Ptr(_)) = &ty.ty {
+        return Ok(Kind::Pointer(pointer.clone()));
     }
     match ty.def {
         Some(def) => Ok(Kind::Struct(layout_of_def(cx, def, depth + 1)?)),

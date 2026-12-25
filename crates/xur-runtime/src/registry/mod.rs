@@ -69,7 +69,7 @@ use xur_span::Symbol;
 
 use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
-use crate::{BuiltinType, RunResult, RuntimeError, TypeDesc, Value};
+use crate::{BuiltinType, HostMemory, RunResult, RuntimeError, TypeDesc, Value};
 
 pub use builder::{BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, TypeBuilder, XurType};
 pub use context::Context;
@@ -248,6 +248,8 @@ struct Inner {
     /// `values`), by the enum's definition, so asking again for an enum
     /// already seen registers nothing.
     enum_builtins: HashMap<DefId, Vec<NativeFnDecl>>,
+    /// How programs follow pointers, if they can.
+    host_memory: Option<Arc<dyn HostMemory>>,
 }
 
 /// What the registry knows about one shape. Both are the first registered,
@@ -330,6 +332,17 @@ impl Registry {
     /// one epoch is still valid while the epoch is unchanged.
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Lets programs read and write what their pointers point at, through
+    /// `memory`.
+    pub fn set_host_memory(&self, memory: Arc<dyn HostMemory>) {
+        self.write().host_memory = Some(memory);
+    }
+
+    /// What programs follow their pointers through, if they can.
+    pub fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
+        self.read().host_memory.clone()
     }
 
     /// The module at `path`, such as `std::io`, created if needed.

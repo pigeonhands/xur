@@ -62,3 +62,34 @@ fn pointers_to_different_things_share_a_list() {
     );
     assert_eq!(out.unwrap(), "[*_] 3\n[*u8]\n");
 }
+
+#[test]
+fn a_pointer_is_a_field_of_a_layout() {
+    let src = r#"
+        use std::{io, mem, ptr, any, reflect};
+        struct Node { value: u32, next: *Node }
+        fn main() -> Result<()> {
+            io::println("{}", reflect::layout::<Node>());
+            let data = Node { value: 7, next: ptr::from_int(0x1234) }.to_bytes();
+            io::println("{}", data.to_hex());
+            let node = mem::from_bytes::<Node>(data);
+            io::println("{} {}", node.next.to_int(), any::type_of(node.next));
+            let built = reflect::Layout::new("Built")
+                .field("a", "ptr").field("b", any::type_of(node.next)).big_endian();
+            io::println("{}", built);
+            io::println("{}", built.from_bytes(built.to_bytes(@{ a: ptr::from_int(1), b: ptr::null() }))?.a);
+            Ok(())
+        }
+    "#;
+    assert_eq!(
+        run(src),
+        Ok(concat!(
+            "Node (size 16, align 8) { value: u32 @ 0, next: *Node @ 8 }\n",
+            "07000000000000003412000000000000\n",
+            "4660 *Node\n",
+            "Built (size 16, align 8) { a: *_ @ 0, b: *Node @ 8 }\n",
+            "0x0000000000000001\n",
+        )
+        .into())
+    );
+}

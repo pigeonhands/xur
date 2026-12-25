@@ -93,6 +93,9 @@ pub(crate) fn register(registry: &Registry) {
 /// reads, writes and scans at arbitrary addresses.
 #[cfg(feature = "mem-native")]
 fn register_native(registry: &Registry) {
+    registry.set_host_memory(std::sync::Arc::new(
+        crate::reflect::layout::memory::ProcessMemory,
+    ));
     registry.module("std::mem").ty::<Error>();
     let mut mem = registry.module("std::mem");
     let protection = mem.repr_enum_type("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)]);
