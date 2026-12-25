@@ -630,6 +630,12 @@ fn jit_example_conversions_runs() {
 }
 
 #[test]
+fn jit_example_pointer_fields_runs() {
+    let src = include_str!("../../../../example/jit/pointer_fields.xur");
+    assert_eq!(run(src), Ok("8 8\n20 bounces\n".into()));
+}
+
+#[test]
 fn jit_example_range_sum_runs() {
     let src = include_str!("../../../../example/jit/range_sum.xur");
     assert_eq!(run(src), Ok("5050\n".into()));

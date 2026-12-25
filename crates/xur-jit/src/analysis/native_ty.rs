@@ -182,16 +182,25 @@ pub(crate) fn int_native_ty(k: IntKind) -> NativeTy {
 }
 
 /// Whether a `check` of a heap value against `ty` is made by calling the
-/// VM: every heap type but those a check may coerce into, a struct or enum
-/// (from an untyped record) and `record` (from a struct), which the kernel
-/// doesn't check.
+/// VM: every heap type but those a check may convert the value to. Those are
+/// a struct or enum (from an untyped record), `record` (from a struct) and a
+/// pointer to something in particular (from one to anything else).
 pub(crate) fn checks_heap_type(ty: &RtType) -> bool {
-    native_ty(ty) == Some(NativeTy::Heap)
-        && !matches!(ty, RtType::Adt { .. } | RtType::Prim(PrimTy::Record))
+    match ty {
+        RtType::Adt { .. } | RtType::Prim(PrimTy::Record) => false,
+        RtType::Ptr(pointee) => **pointee == RtType::Any,
+        RtType::Prim(_)
+        | RtType::Any
+        | RtType::Unit
+        | RtType::Tuple(_)
+        | RtType::List(_)
+        | RtType::Native { .. }
+        | RtType::Fn { .. } => native_ty(ty) == Some(NativeTy::Heap),
+    }
 }
 
-/// The native type of an `RtType` the kernel can hold, or `None` for anything
-/// else (strings, heap types, raw pointers — all unsupported).
+/// The native type of an `RtType` the kernel can hold, or `None` for a type
+/// that says nothing of the value (`_`, a type parameter).
 pub(crate) fn native_ty(ty: &RtType) -> Option<NativeTy> {
     match ty {
         RtType::Prim(PrimTy::Int(k)) => Some(int_native_ty(*k)),
@@ -208,9 +217,9 @@ pub(crate) fn native_ty(ty: &RtType) -> Option<NativeTy> {
         | RtType::List(_)
         | RtType::Adt { .. }
         | RtType::Native { .. }
+        | RtType::Ptr(_)
         | RtType::Fn { .. } => Some(NativeTy::Heap),
-        // `*T` raw pointers and `_`/type params (`Any`) aren't handled.
-        RtType::Ptr(_) | RtType::Any => None,
+        RtType::Any => None,
     }
 }
 
@@ -219,7 +228,7 @@ pub(crate) fn native_ty(ty: &RtType) -> Option<NativeTy> {
 /// `Value` slot, so it holds whatever the caller passes, an int included, as
 /// long as no native operation uses it (one that does pins the register to a
 /// native type, and the conflict rejects the function). `None` for a declared
-/// type the JIT can't hold (a raw pointer, unit).
+/// type the JIT can't hold (unit).
 pub(super) fn param_native_ty(ty: Option<&RtType>) -> Option<NativeTy> {
     match ty {
         None | Some(RtType::Any) => Some(NativeTy::Heap),

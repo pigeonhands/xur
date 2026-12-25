@@ -78,10 +78,11 @@ pub(crate) fn declared_types(
         });
         for (position, inst) in positioned {
             let variant = variants.get(&position).copied();
-            // A number copied to be converted by the check that follows is of
-            // the check's type.
+            // A number or pointer copied to be converted by the check that
+            // follows is of the check's type.
             let (block, index) = position;
-            if let Some(ty) = converted_copy(&function.blocks[block].insts, index) {
+            let insts = &function.blocks[block].insts;
+            if let Some(ty) = converted_copy(insts, index).or_else(|| typed_pointer(insts, index)) {
                 let InstKind::Copy { dst, .. } = &inst.kind else {
                     unreachable!("only a copy is a converted copy");
                 };
@@ -132,6 +133,32 @@ pub(crate) fn converted_copy(insts: &[xur_bytecode::Inst], index: usize) -> Opti
     }
 }
 
+/// The pointer type the copy at `index` of `insts` is given by the check of
+/// its register right after it: `p as *T`, or `let q: *T = p`.
+fn typed_pointer(insts: &[xur_bytecode::Inst], index: usize) -> Option<&RtType> {
+    let InstKind::Copy { dst, .. } = &insts[index].kind else {
+        return None;
+    };
+    match &insts.get(index + 1)?.kind {
+        InstKind::CheckType {
+            value,
+            ty: ty @ RtType::Ptr(pointee),
+            ..
+        } if value == dst && **pointee != RtType::Any => Some(ty),
+        _ => None,
+    }
+}
+
+/// `ty` as the type of a value found inside another. A check of a list, tuple
+/// or generic struct passes any pointer in it for one of any other type and
+/// leaves it as it is, so what such a pointer points at isn't known.
+fn contained(ty: RtType) -> RtType {
+    match ty {
+        RtType::Ptr(_) => RtType::Ptr(Box::new(RtType::Any)),
+        ty => ty,
+    }
+}
+
 /// Records one more definition of `dst`, of type `ty`; says whether that
 /// changed what is known of it. Two different types leave it with none.
 fn define(types: &mut [Declared], dst: usize, ty: Declared) -> bool {
@@ -158,7 +185,7 @@ fn element(collection: Declared) -> Declared {
     match collection {
         Declared::Known(RtType::List(elem)) => match without_type_args(*elem) {
             RtType::Any => Declared::Unknown,
-            elem => Declared::Known(elem),
+            elem => Declared::Known(contained(elem)),
         },
         Declared::Known(RtType::Prim(PrimTy::Bytes)) => {
             Declared::Known(RtType::Prim(PrimTy::Int(IntKind::U8)))
@@ -194,6 +221,10 @@ fn definition(
                 Declared::Known(RtType::Adt { def, .. }) => {
                     known(source.field_type(def.as_u32(), *field))
                 }
+                Declared::Known(RtType::Ptr(pointee)) => match *pointee {
+                    RtType::Adt { def, .. } => known(source.field_type(def.as_u32(), *field)),
+                    _ => Declared::Unknown,
+                },
                 Declared::Unseen => Declared::Unseen,
                 Declared::Known(_) | Declared::Unknown => Declared::Unknown,
             };
@@ -255,7 +286,9 @@ fn definition(
         InstKind::Project { dst, value, index } => {
             let index = *index as usize;
             let ty = match of(value) {
-                Declared::Known(RtType::Tuple(items)) => known(items.get(index).cloned()),
+                Declared::Known(RtType::Tuple(items)) => {
+                    known(items.get(index).cloned().map(contained))
+                }
                 Declared::Known(RtType::Adt { def, args, .. }) => known(projected_field(
                     source,
                     variant.unwrap_or(def.as_u32()),
@@ -293,7 +326,7 @@ fn projected_field(
 ) -> Option<RtType> {
     let param = source.field_type_params(ctor).get(index).copied().flatten();
     match param {
-        Some(param) => args.get(param).cloned(),
+        Some(param) => args.get(param).cloned().map(contained),
         None => source.adt_field_types(ctor).get(index).cloned().flatten(),
     }
 }

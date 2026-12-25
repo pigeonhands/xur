@@ -1,0 +1,62 @@
+// Struct fields in memory, read and written by compiled code.
+//
+// `ball.at.x` through a `*Ball` is at a place in memory that is known when
+// the function is compiled.
+//
+// Run it (a build without the `jit` feature gives the same answers):
+//
+//     xur run example/jit/pointer_fields.xur
+
+use std::io;
+use std::mem;
+use std::ptr;
+
+struct Vec2 { x: f32, y: f32 }
+
+struct Ball {
+    #[field(offset = 0x10)] at: Vec2
+    #[field(offset = 0x20)] speed: Vec2
+    #[field(offset = 0x30)] bounces: u32
+    #[field(offset = 0x38)] next: *Ball
+}
+
+#[jit(always)]
+fn step(ball: *Ball, steps: i64) {
+    let i = 0;
+    while i < steps {
+        ball.at.x = ball.at.x + ball.speed.x;
+        if ball.at.x > 10.0 {
+            ball.at.x = 0.0;
+            ball.bounces = ball.bounces + 1;
+        }
+        i = i + 1;
+    }
+}
+
+#[jit(always)]
+fn total_bounces(first: *Ball) -> u32 {
+    let total: u32 = 0;
+    let ball = first;
+    while !ball.is_null() {
+        total = total + ball.bounces;
+        ball = ball.next;
+    }
+    total
+}
+
+fn main() -> Result<()> {
+    let page = mem::alloc_page(4096);
+    let first = page as *Ball;
+    let second = page.offset(0x100) as *Ball;
+    first.speed = Vec2 { x: 0.5, y: 0.0 };
+    first.next = second;
+    second.speed = Vec2 { x: 2.0, y: 0.0 };
+    second.next = ptr::null();
+
+    step(first, 100);
+    step(second, 100);
+    io::println("{} {}", first.at.x, second.at.x);
+    io::println("{} bounces", total_bounces(first));
+    mem::free_page(page, 4096)?;
+    Ok(())
+}

@@ -557,9 +557,13 @@ pub(crate) fn analyze_with_captures(
                     // A recognised conversion is emitted at the `Copy` before
                     // its check, which is then a no-op, as is a second check
                     // of the same type.
-                    if types[value.0 as usize].is_heap() && *coerce {
+                    if types[value.0 as usize].is_heap()
+                        && *coerce
+                        && !matches!(ty, RtType::Ptr(_))
+                    {
                         // An `as` on a heap value may make a new one (`xs as
-                        // [u8]` copies), which the kernel has nowhere to put.
+                        // [u8]` copies) by rules no helper of the kernel
+                        // has. A pointer's are those of any other check.
                         return Err(Reject::HeapCoercion);
                     } else if native_ty(ty) != Some(types[value.0 as usize]) {
                         // Otherwise a `check` is a no-op only if the target

@@ -1048,7 +1048,7 @@ printed (with example names):
 - it has no body
 - `Next` control flow isn't supported: the way a block ends.
 - the `Deref` instruction isn't supported: an operation with no native form
-  yet (pointer reads among them).
+  yet (`*p` among them; `p.field` compiles).
 - register r1 is used as both i64 and f64: one variable holds values of two
   native types; declare its type, or use two variables.
 - the result of `f` has no type the JIT can hold
@@ -1102,7 +1102,7 @@ when the type has that method and it isn't generic, and so is one on a
 `match` arm's payload: with `o: Option<Game>`, `Some(game) => game.bonus()`. A tight integer loop and
 recursive `fib` run tens of times faster than interpreted
 ([`benchmark/jit/`](benchmark/jit) has the measurements). Heap values (strings, lists, structs, enums) compile as
-opaque values passed back to the VM. A closure's body compiles once it is hot,
+opaque values passed back to the VM, and so do typed pointers. A closure's body compiles once it is hot,
 for the types its inputs have then: a captured variable with a declared type
 (a parameter, or `let game: Game`) keeps it, any other capture and any
 parameter written without a type (`xs.filter(|x| x % 2 == 0)`) takes the type
