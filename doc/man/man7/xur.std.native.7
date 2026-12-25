@@ -534,9 +534,7 @@ is
 .B ArgPlan::Value(pieces)
 or
 .B ArgPlan::ByRef { size, align, loc }
-(a copy passed by pointer), and its
-.B pieces() -> [Piece]
-gives the pieces of one passed by value. A
+(a copy passed by pointer). A
 .B RetPlan
 is
 .BR RetPlan::Void ,
@@ -561,6 +559,9 @@ and
 .B Loc::Sse(n)
 or
 .BR Loc::Stack(offset) .
+.TP
+.B ArgPlan.pieces() -> [Piece]
+The pieces of an argument passed by value; empty for one passed by pointer.
 .SH "StructBuilder METHODS"
 Each method returns a new
 .BR StructBuilder .

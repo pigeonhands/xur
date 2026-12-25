@@ -586,10 +586,17 @@ is the object-independent half: a resolved offset and width, bound to a live
 object to produce a
 .BR Field<T> .
 Build them with
-.BR mono::field " / " mono::field_of
-(or the
-.BR Field::<T>::new " / " FieldOf::<T>::new
-spellings).
+.BR mono::field " / " mono::field_of ,
+or with
+.BR new :
+.TP
+.B Field::<T>::new(object: Object, offset: i64) -> Field<T>
+The same as
+.BR "mono::field::<T>(object, offset)" .
+.TP
+.B FieldOf::<T>::new(offset: i64) -> FieldOf<T>
+The same as
+.BR "mono::field_of::<T>(offset)" .
 .TP
 .B Field<T>.get() -> T
 The field's value, read at the width

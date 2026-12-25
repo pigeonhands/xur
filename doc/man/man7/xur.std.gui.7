@@ -194,10 +194,15 @@ feature.
 .B image(tex: Texture, width: f64, height: f64) -> ()
 Draws a texture at the given size in points.
 .SH WINDOW BUILDER
-.B gui::Window::new(title: str) -> Window
-starts a description of a window for
+A
+.B Window
+describes a window for
 .BR Ctx.show .
 Each method returns the builder, so calls chain.
+.TP
+.B gui::Window::new(title: str) -> Window
+Starts the description of a window titled
+.IR title .
 .TP
 .B position(x: f64, y: f64) -> Window
 Where the window first appears; the user can move it afterwards.

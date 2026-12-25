@@ -796,11 +796,6 @@ The method the program starts in;
 .B none
 for a library.
 .TP
-.B types() -> list<TypeDefEntry>
-The top\-level types, in metadata order;
-.B all_types()
-also has the types nested in them.
-.TP
 .B module_refs() -> list<ModuleRefEntry>
 The native libraries and sibling modules this module refers to.
 .TP
@@ -1622,15 +1617,7 @@ written: an
 has
 .B instruction_offsets
 (one per instruction) and
-.BR code_size ,
-and the methods
-.B offset_of(index: usize) -> Option<u32>
-(the offset of an instruction, or the code size for the index one past the
-last),
-.B instruction_at(offset: u32) -> Option<usize>
-(the instruction that starts exactly there) and
-.B label_at(offset: u32) -> Option<usize>
-(the same, and the instruction count for the code size).
+.BR code_size .
 .TP
 .B debug() -> Option<MethodDebug>
 The body's Portable PDB debug info, or
@@ -2313,9 +2300,9 @@ The
 .B Char
 value of a one\-character string.
 .TP
-.B element_type() -> ElementType
+.B ConstantValue.element_type() -> ElementType
 .TQ
-.B encode() -> Constant
+.B ConstantValue.encode() -> Constant
 On a
 .BR ConstantValue :
 the element type a constant holding it has, and that constant.
@@ -2381,6 +2368,50 @@ Whether the type is
 The type's definition, if it is in this module or a loaded referenced one.
 .B None
 for a generic instance.
+.SH TYPESIGDEF METHODS
+Built with
+.BR std::re::dotnet::sig .
+.TP
+.B is_void() -> bool
+Whether it is
+.BR System.Void .
+.TP
+.B kind() -> TypeSigKind
+Which shape it is:
+.BR Primitive ,
+.BR Class ,
+.BR GenericInst ,
+.BR Array ,
+.BR Var ,
+.BR Modified ,
+\&...
+.TP
+.B element_type() -> Option<TypeSigDef>
+What a pointer, reference, array or modifier wraps, or a generic instance's
+open type.
+.TP
+.B generic_arguments() -> list<TypeSigDef>
+A generic instance's arguments.
+.TP
+.B type_ref() -> Option<BaseTypeRef>
+The type a class, value type, generic instance or modifier names.
+.TP
+.B param_number() -> Option<i64>
+The number of a
+.B var
+or
+.BR mvar .
+.SH METHODSIGDEF METHODS
+.TP
+.B ret() -> TypeSigDef
+The return type.
+.TP
+.B params() -> list<TypeSigDef>
+The parameter types, without
+.BR this .
+.TP
+.B has_this() -> bool
+Whether it is an instance method's.
 .SH RESOURCEENTRY METHODS
 A manifest resource, from
 .B Module.resources() ,
@@ -2702,43 +2733,11 @@ Whether two type signatures describe the same type (also what
 .B ==
 does).
 .PP
-A
+What a signature describes is read with the methods of
 .B TypeSigDef
-has
-.B is_void() -> bool
-(whether it is
-.BR System.Void ),
-.B kind() -> TypeSigKind
-(which shape it is:
-.BR Primitive ,
-.BR Class ,
-.BR GenericInst ,
-.BR Array ,
-.BR Var ,
-.BR Modified ,
-\&...),
-.B element_type() -> Option<TypeSigDef>
-(what a pointer, reference, array or modifier wraps, or a generic instance's
-open type),
-.B generic_arguments() -> list<TypeSigDef>
-(a generic instance's arguments),
-.B type_ref() -> Option<BaseTypeRef>
-(the type a class, value type, generic instance or modifier names) and
-.B param_number() -> Option<i64>
-(a
-.BR var / mvar 's
-number).
-A
-.B MethodSigDef
-has
-.B ret() -> TypeSigDef
-(the return type),
-.B params() -> list<TypeSigDef>
-(the parameter types, without
-.BR this )
 and
-.B has_this() -> bool
-(whether it is an instance method's).
+.B MethodSigDef
+above.
 Two signatures are equal
 .RB ( == )
 when they describe the same type or method, wherever they came from.
@@ -3043,6 +3042,22 @@ again raises an error.
 The same, with an undeclared local or an unmarked label returned as an
 .B Err
 instead of raised.
+.SS WrittenIlOffsets methods
+The offsets
+.B MethodBody.written_il_offsets()
+gives.
+.TP
+.B offset_of(index: usize) -> Option<u32>
+The offset of the instruction at
+.IR index ,
+or the code size for the index one past the last.
+.TP
+.B instruction_at(offset: u32) -> Option<usize>
+The index of the instruction that starts exactly at
+.IR offset .
+.TP
+.B label_at(offset: u32) -> Option<usize>
+The same, and the instruction count for the code size.
 .SH SEE ALSO
 .BR xur.std.re (7),
 .BR xur.std.re.dotnet.il2cpp (7),
