@@ -339,6 +339,25 @@ Layouts can also be constructed at runtime from field specifications:
 let entry = std::reflect::Layout::new("Entry").field("id", u16).bytes("name", 8).packed();
 ```
 
+### Typed pointers
+
+`p as *Header` says what is at an address, and so does a declared `*Header`
+variable, parameter or field. Its fields are then read and written in place,
+each access touching only that field's bytes:
+
+```rust
+let page = std::mem::alloc_page(4096);
+let header = page as *Header;
+header.payload_size = 256;         // writes 4 bytes at page + 8
+io::println("{}", header.magic);   // reads 4 bytes at page
+let copy = *header;                // the whole struct, as it is now
+```
+
+A `next: *Node` field is followed with `node.next.next`. `*p` reads a number
+through a `*u32`. Moving a pointer (`p + 4`, `p.offset(4)`) counts bytes and
+keeps its type. A null pointer raises; for any other address, that the memory
+is there is up to the program.
+
 ### Threads, channels and sockets
 
 ```rust
@@ -399,7 +418,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::random`  | `int`, `float`, `bool`, `choice`, `shuffle`, `bytes`                     |
 | `std::hash`    | `crc32`, `sha256`, `sha256_bytes`, `md5`                                 |
 | `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page` |
-| `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic               |
+| `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic; `*p` and `p.field` on a typed pointer (`p as *Header`) |
 | `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), variadic functions are prepared with `with_variadic_types`, a `Signature` is a value, a `CallStub` is the generated code a call goes through, `struct_layout`/`Type.layout` give C layouts, `read`/`write` one native value at an address, `find`/`find_symbol`/`loaded_libraries`/`mapped_libraries`/`containing` look things up without loading; `callback::<fn(..)->..>(f)` is a function pointer that runs a script function, for native code that takes one (a `qsort` comparison, an event handler) |
 | `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variant`, `has_field`, `has_method`; `layout::<T>()`, `Layout` |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
@@ -539,6 +558,7 @@ There are complete programs in [`example/`](example):
 | [`reflect/types_as_values.xur`](example/reflect/types_as_values.xur) | types as first-class values |
 | [`mem/sizes.xur`](example/mem/sizes.xur) | struct sizes and alignment |
 | [`mem/to_bytes.xur`](example/mem/to_bytes.xur) | struct to/from bytes |
+| [`mem/typed_pointers.xur`](example/mem/typed_pointers.xur) | reading and writing struct fields in memory |
 | [`lang/main.xur`](example/lang/main.xur) | most of the language, using `math.xur` |
 | [`lang/structs.xur`](example/lang/structs.xur) | structs and enum variants with named fields |
 | [`lang/types.xur`](example/lang/types.xur) | generics, `T!`, `@` record mode, type inference |
@@ -551,7 +571,7 @@ There are complete programs in [`example/`](example):
 | [`lang/records.xur`](example/lang/records.xur) | anonymous records |
 | [`lang/fn_types.xur`](example/lang/fn_types.xur) | function types and higher-order functions |
 | [`lang/decorators.xur`](example/lang/decorators.xur) | decorator syntax |
-| [`lang/pointers.xur`](example/lang/pointers.xur) | pointer types and arithmetic |
+| [`lang/pointers.xur`](example/lang/pointers.xur) | pointer types, arithmetic and dereferencing |
 | [`lang/bitwise.xur`](example/lang/bitwise.xur) | bitwise operators and masks |
 | [`lang/integers.xur`](example/lang/integers.xur) | integer widths, and literals taking the type they meet |
 | [`lang/repr_enums.xur`](example/lang/repr_enums.xur) | repr enums |

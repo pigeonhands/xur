@@ -14,6 +14,10 @@ runtime.
 .PP
 The raw memory functions trust their arguments: a bad address or size
 crashes the process instead of raising an error.
+.PP
+To read and write the fields of a struct in memory without copying the
+rest, use a typed pointer; see
+.BR xur.std.ptr (7).
 .SH LAYOUT FUNCTIONS
 .TP
 .B size_of() -> i64

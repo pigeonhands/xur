@@ -77,6 +77,7 @@ mod keep_type;
 mod method_cache;
 mod ops;
 mod options;
+mod pointers;
 mod records;
 mod reflect;
 mod repr;

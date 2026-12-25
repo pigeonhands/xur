@@ -13,10 +13,39 @@ and
 .B \-
 moves it by that many bytes.
 .B std::ptr
-makes pointers, and pointer values have the methods below. None of them
-read or write memory; see
-.BR xur.std.mem (7)
-for that.
+makes pointers, and pointer values have the methods below. The methods
+don't read or write memory; following a pointer, below, does.
+.SS Following a pointer
+A pointer can say what it points at. It takes the type written where it
+arrives:
+.BR "p as *Header" ,
+or a variable, parameter, return type or struct field declared
+.BR *Header .
+Moving it keeps that type, and still counts bytes.
+.TP
+.B *p
+A copy of what
+.I p
+points at: a number, a bool, another pointer or a struct.
+.TP
+.B p.field
+That field of the struct
+.I p
+points at, read from memory each time. Only the field is read.
+.TP
+.B p.field = value
+Writes that field, converted to its type as in a struct literal.
+.I p
+is a variable. A nested field works too:
+.B p.position.x = 1.5
+writes only
+.BR x .
+.PP
+Fields are where the struct's layout has them (see
+.BR xur.std.reflect (7)).
+Following a null pointer, or one that doesn't say what it points at, is a
+runtime error. For any other address the program vouches that the memory
+is there: if it isn't, the process crashes.
 .SH FUNCTIONS
 .TP
 .B ptr::null() -> ptr
@@ -53,6 +82,12 @@ fn main() {
     let p = ptr::from_int(0x1000);
     io::println("addr: {}", p.offset(16).to_hex());
     io::println("null? {}", ptr::null().is_null());
+
+    struct Header { magic: u32, #[field(offset = 8)] size: u32 }
+    let page = std::mem::alloc_page(4096);
+    let header = page as *Header;
+    header.size = 256;
+    io::println("size: {} {}", header.size, *header);
 }
 .fi
 .SH SEE ALSO

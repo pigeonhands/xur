@@ -119,9 +119,10 @@ Adds a field of a primitive type, given as a type
 .RB ( u16 )
 or a name
 .RB ( \(dqu16\(dq ):
-.BR u8 \(en u64 ", " i8 \(en i64 ", " usize ", " isize ", " f32 ", " f64
+.BR u8 \(en u64 ", " i8 \(en i64 ", " usize ", " isize ", " f32 ", " f64 ", " bool
 or
-.BR bool .
+.B ptr
+(8 bytes; a pointer type gives a pointer of that type).
 A duplicate name is a runtime error.
 .TP
 .B field_at(name: str, ty: type | str, offset: usize) -> Layout

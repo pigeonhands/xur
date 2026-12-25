@@ -1,4 +1,5 @@
 use std::io;
+use std::mem;
 use std::ptr;
 use std::assert;
 
@@ -40,6 +41,14 @@ fn main() -> Result<()> {
     }
     let h = Header { magic: 0xDEAD, data: ptr::from_int(0x8000) };
     assert::is_eq(h.data.to_int(), 0x8000);
+
+    // `*p` is what the pointer points at. A cast says what that is.
+    let page = mem::alloc_page(4096);
+    mem::write_bytes(page, b"\x2a\x00\x00\x00");
+    let number = page as *u32;
+    assert::is_eq(*number, 42);
+    assert::is_eq(number.to_int(), page.to_int());
+    mem::free_page(page, 4096)?;
 
     io::println("pointers: all assertions passed");
     Ok(())

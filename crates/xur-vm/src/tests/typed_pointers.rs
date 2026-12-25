@@ -93,3 +93,194 @@ fn a_pointer_is_a_field_of_a_layout() {
         .into())
     );
 }
+
+/// Runs `body` with `page`, zeroed memory, and structs to find in it.
+fn run_with_page(body: &str) -> Result<String, String> {
+    run(&format!(
+        r#"
+        use std::{{io, mem, ptr, any}};
+        struct Position {{ x: f32, y: f32 }}
+        struct Player {{
+            health: u32
+            #[field(offset = 8)] position: Position
+            #[field(offset = 24)] next: *Player
+            #[field(size = 4)] tag: bytes
+            alive: bool
+        }}
+        #[endian(Big)] struct Wire {{ kind: u16, #[field(offset = 4)] len: i32 }}
+        struct Pair(u8, u16);
+        enum Shape {{ Round, Square }}
+        fn main() {{
+            let page = mem::alloc_page(4096);
+            {body}
+            mem::free_page(page, 4096);
+        }}"#
+    ))
+}
+
+#[test]
+fn a_field_is_read_where_the_pointer_points() {
+    let out = run_with_page(
+        r#"let p = page as *Player;
+        mem::write_bytes(page + 8, b"\x00\x00\xc0\x3f\x00\x00\x20\xc0");
+        io::println("{} {} {}", p.position.x, p.position.y, p.position);
+        // Read each time, not once.
+        for health in [b"\x01\x00", b"\x2c\x01"] {
+            mem::write_bytes(page, health);
+            io::println("{} {}", p.health, any::type_of(p.health));
+        }
+        let wire = page as *Wire;
+        mem::write_bytes(page, b"\x01\x02\xff\xff\xff\xff\xff\xfe");
+        io::println("{} {}", wire.kind, wire.len);
+        io::println("{} {}", (page as *Pair).0, (page as *Pair).1);"#,
+    );
+    assert_eq!(
+        out.unwrap(),
+        "1.5 -2.5 Position { x: 1.5, y: -2.5 }\n1 u32\n300 u32\n258 -2\n1 65535\n"
+    );
+}
+
+#[test]
+fn a_dereference_copies_the_whole_value() {
+    let out = run_with_page(
+        r#"let p = page as *Player;
+        p.health = 5;
+        let copy = *p;
+        p.health = 6;
+        io::println("{} {}", copy.health, (*p).health);
+        io::println("{} {}", *(page as *u32), any::type_of(*(page as *u8)));
+        p.next = page;
+        let next = *((page + 24) as **Player);
+        io::println("{} {}", next == page, (next as *Player).health);"#,
+    );
+    assert_eq!(out.unwrap(), "5 6\n6 u8\ntrue 6\n");
+}
+
+#[test]
+fn only_the_bytes_of_the_field_are_written() {
+    // Every byte is 0xaa but those the assignment writes.
+    let changed = |assignment: &str| {
+        run_with_page(&format!(
+            r#"let p = page as *Player;
+            let fill = [];
+            for i in 0..64 {{ fill.push(0xaa); }}
+            mem::write_bytes(page, std::bytes::from_list(fill));
+            p.next = page + 64;
+            p.next.health = 0;
+            {assignment}
+            let after = mem::read_bytes(page, 68);
+            for i in 0..68 {{
+                if after[i] != 0xaa && (i < 24 || i >= 32) {{ io::print("{{}}={{}} ", i, after[i]); }}
+            }}"#
+        ))
+        .unwrap()
+    };
+    let next = "64=0 65=0 66=0 67=0 ";
+    assert_eq!(changed(""), next);
+    assert_eq!(
+        changed("p.health = 258;"),
+        format!("0=2 1=1 2=0 3=0 {next}")
+    );
+    assert_eq!(changed("p.alive = true;"), format!("36=1 {next}"));
+    assert_eq!(
+        changed("p.tag = b\"hi\";"),
+        format!("32=104 33=105 34=0 35=0 {next}")
+    );
+    assert_eq!(
+        changed("p.position.x = 1.0;"),
+        format!("8=0 9=0 10=128 11=63 {next}")
+    );
+    assert_eq!(changed("p.next.health = 258;"), "64=2 65=1 66=0 67=0 ");
+    assert_eq!(changed("p.next.health += 1;"), "64=1 65=0 66=0 67=0 ");
+}
+
+#[test]
+fn a_value_that_does_not_fit_is_not_written() {
+    let fails = |assignment: &str| {
+        run_with_page(&format!(
+            "let p = page as *Player;\np.health = 7;\n{assignment}"
+        ))
+        .unwrap_err()
+    };
+    assert_eq!(fails("p.health = -1;"), "expected `u32`, found -1");
+    assert_eq!(
+        fails("p.health = \"full\";"),
+        "expected `u32`, found string"
+    );
+    assert_eq!(
+        fails("p.tag = b\"too long\";"),
+        "field `tag` holds 4 byte(s), not 8"
+    );
+}
+
+#[test]
+fn a_list_in_memory_is_followed() {
+    let out = run_with_page(
+        r#"for i in 0..5 {
+            let player = page.offset(i * 64) as *Player;
+            player.health = i;
+            player.next = if i < 4 { page.offset(i * 64 + 64) } else { ptr::null() };
+        }
+        let total = 0;
+        let player = page as *Player;
+        while !player.is_null() {
+            total += player.health;
+            player = player.next;
+        }
+        io::println("{} {}", total, (page as *Player).next.next.health);"#,
+    );
+    assert_eq!(out.unwrap(), "10 2\n");
+}
+
+#[test]
+fn a_pointer_that_cannot_be_followed_raises() {
+    let error = |body: &str| run_with_page(body).unwrap_err();
+    assert_eq!(
+        error("(ptr::null() as *Player).health;"),
+        "this pointer is null"
+    );
+    assert_eq!(
+        error("let p = ptr::null() as *Player;\np.health = 1;"),
+        "this pointer is null"
+    );
+    assert_eq!(error("*(ptr::null() as *u8);"), "this pointer is null");
+    assert_eq!(
+        error("page.health;"),
+        "no field `health` on pointer: cast it to what it points at first, as in `p as *Header`"
+    );
+    assert_eq!(
+        error("(page as *Player).mana;"),
+        "no field `mana` on `*Player`"
+    );
+    assert_eq!(
+        error("*page;"),
+        "this pointer doesn't say what it points at: cast it first, as in `p as *u32`"
+    );
+    assert_eq!(
+        error("*(page as *str);"),
+        "a `str` has no fixed size in memory, so it can't be read through a pointer: \
+         use `mem::read_bytes`"
+    );
+    assert_eq!(
+        error("*(page as *Shape);"),
+        "only structs and enum variants have layouts"
+    );
+    assert_eq!(error("*5;"), "cannot dereference integer");
+}
+
+#[test]
+fn a_host_that_gives_no_memory_has_pointers_that_cannot_be_followed() {
+    const PRELUDE: &str = "pub enum Option<T> { None, Some(T) }\n\
+        pub enum Result<T, E> { Ok(T), Err(E) }\n\
+        pub use Option::{None, Some};\n\
+        pub use Result::{Ok, Err};";
+    let registry = xur_runtime::Registry::new();
+    registry
+        .module("host")
+        .named_function("pointer", &[], || xur_runtime::XurPtr(16));
+    let source = "struct S { a: u8 }\nfn main() { (host::pointer() as *S).a; }";
+    assert_eq!(
+        super::run_files_over(registry, Some(PRELUDE), &[("main.xur", source)]),
+        Err("this program has no access to memory, so it can't follow a pointer".into())
+    );
+}

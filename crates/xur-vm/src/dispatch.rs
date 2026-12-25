@@ -231,13 +231,18 @@ impl Interp<'_> {
         }
     }
 
-    /// `base.field`: a field of a native object or record, an element of a
-    /// tuple or struct by number, or a module's member.
+    /// `base.field`: a field of a native object or record, or of the struct a
+    /// pointer points at, an element of a tuple or struct by number, or a
+    /// module's member.
     pub(crate) fn field(&mut self, base: &Value, field: Symbol) -> RunResult<Value> {
         let missing = || {
             RuntimeError::of_kind(
                 RuntimeErrorKind::Type,
-                format!("no field `{field}` on {}", self.describe_type(base)),
+                format!(
+                    "no field `{field}` on {}{}",
+                    self.describe_type(base),
+                    crate::pointers::cast_hint(base)
+                ),
             )
         };
         match base {
@@ -255,6 +260,7 @@ impl Interp<'_> {
                 .adt_field_index(adt.ctor, field, adt.fields.len())
                 .map(|index| adt.fields[index].clone())
                 .ok_or_else(missing),
+            Value::Ptr(pointer) => self.pointer_field(*pointer, field).ok_or_else(missing)?,
             _ => Err(missing()),
         }
     }
@@ -295,16 +301,26 @@ impl Interp<'_> {
     }
 
     /// A copy of the struct, record or tuple `base` with `field` set to
-    /// `value`.
+    /// `value`. For a pointer the field is set where it points, and the
+    /// result is the same pointer.
     pub(crate) fn set_field(&self, base: &Value, field: Symbol, value: Value) -> RunResult<Value> {
         let missing = || {
             RuntimeError::of_kind(
                 RuntimeErrorKind::Type,
-                format!("no field `{field}` on {}", self.describe_type(base)),
+                format!(
+                    "no field `{field}` on {}{}",
+                    self.describe_type(base),
+                    crate::pointers::cast_hint(base)
+                ),
             )
         };
         let adt = match base {
             Value::Adt(adt) => adt,
+            Value::Ptr(pointer) => {
+                self.set_pointer_field(*pointer, field, value)
+                    .ok_or_else(missing)??;
+                return Ok(base.clone());
+            }
             Value::Record(record) => {
                 let mut fields = record.fields.clone();
                 let (_, slot) = fields

@@ -324,6 +324,11 @@ is the unit type.
 .BI * T
 A pointer to
 .IR T .
+.B *p
+reads what it points at, and
+.B p.field
+reads and writes a field of a struct there; see
+.BR xur.std.ptr (7).
 .TP
 .BI "fn(" "A, B" ") \-> " C
 A function.

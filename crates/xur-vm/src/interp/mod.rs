@@ -138,6 +138,8 @@ pub(crate) struct Interp<'s> {
     /// ctor, so `p.field = v` skips re-deriving the types and taking the
     /// `items`/`program` locks (see `Shared::field_types`).
     field_type_cache: RefCell<DefCache<FieldTypes>>,
+    /// How recently pointed-at structs are laid out in memory.
+    struct_memory_cache: RefCell<DefCache<Arc<dyn xur_runtime::StructMemory>>>,
     /// The facts about recently met structs and variants, so a type check or
     /// a `?` takes no lock (see [`crate::ctor_facts`]).
     ctor_facts_cache: RefCell<DefCache<&'s CtorFacts>>,
@@ -298,6 +300,7 @@ impl<'s> Interp<'s> {
             decorated_cache: DefCache::new(),
             field_cache: RefCell::new(DefCache::new()),
             field_type_cache: RefCell::new(DefCache::new()),
+            struct_memory_cache: RefCell::new(DefCache::new()),
             ctor_facts_cache: RefCell::new(DefCache::new()),
             #[cfg(feature = "jit")]
             jit_cache: None,
@@ -404,6 +407,26 @@ impl<'s> Interp<'s> {
             Some(Some(ty)) => Ok(self.strict_check_type(&value, ty)?.unwrap_or(value)),
             _ => Ok(value),
         }
+    }
+
+    /// The layout of the struct `def`, worked out once.
+    pub(crate) fn struct_memory(
+        &self,
+        def: DefId,
+    ) -> RunResult<Arc<dyn xur_runtime::StructMemory>> {
+        if let Some(layout) = self.struct_memory_cache.borrow().get(def) {
+            return Ok(Arc::clone(layout));
+        }
+        let memory = self
+            .shared
+            .registry
+            .host_memory()
+            .ok_or_else(crate::pointers::no_memory)?;
+        let layout = memory.layout(self as &dyn xur_runtime::Context, def)?;
+        self.struct_memory_cache
+            .borrow_mut()
+            .insert(def, Arc::clone(&layout));
+        Ok(layout)
     }
 
     /// `reg.field = value`, mutating the struct in place in its register (see

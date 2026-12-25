@@ -543,7 +543,8 @@ impl Interp<'_> {
                         frame.get(*ptr).kind()
                     )));
                 };
-                frame.set(*dst, Value::Int(pointer.address.into()));
+                let value = self.dereference(*pointer)?;
+                frame.set(*dst, value);
             }
             InstKind::Error { message } => return Err(RuntimeError::new(message.clone())),
             // The hot kinds are handled inline by `exec` and never delegate here.

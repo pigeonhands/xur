@@ -72,13 +72,22 @@ fn run_files_with(
     registry: xur_runtime::Registry,
     files: &[(&str, &str)],
 ) -> Result<String, String> {
+    run_files_over(registry, Some(xur_std::PRELUDE), files)
+}
+
+/// `run_files_with` and the given prelude, for a registry without `std`.
+fn run_files_over(
+    registry: xur_runtime::Registry,
+    prelude: Option<&'static str>,
+    files: &[(&str, &str)],
+) -> Result<String, String> {
     let registry = Arc::new(registry);
     let loader = MemoryFileLoader::new(files.iter().copied());
     let (program, diags) = Program::load(
         Path::new(files[0].0),
         Box::new(loader),
         Box::new(Arc::clone(&registry)),
-        Some(xur_std::PRELUDE),
+        prelude,
     )
     .unwrap();
     let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();

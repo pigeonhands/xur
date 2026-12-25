@@ -1,0 +1,64 @@
+// Structs read and written where they are in memory, through a typed pointer.
+//
+// `p as *Player` says what is at an address. `p.health` then reads those
+// four bytes, and `p.health = 5` writes them; nothing else is copied.
+//
+// Run it:
+//
+//     xur run example/mem/typed_pointers.xur
+
+use std::assert;
+use std::io;
+use std::mem;
+use std::ptr;
+
+struct Position { x: f32, y: f32 }
+
+struct Player {
+    health: u32
+    #[field(offset = 8)] position: Position
+    #[field(offset = 24)] next: *Player
+}
+
+fn total_health(first: *Player) -> u32 {
+    let total: u32 = 0;
+    let player = first;
+    while !player.is_null() {
+        total += player.health;
+        player = player.next;
+    }
+    total
+}
+
+fn main() -> Result<()> {
+    // Two players in one page, the first pointing at the second.
+    let page = mem::alloc_page(4096);
+    let first = page as *Player;
+    let second = page.offset(0x100) as *Player;
+    first.health = 100;
+    first.position = Position { x: 1.0, y: 2.0 };
+    first.next = second;
+    second.health = 50;
+    second.next = ptr::null();
+
+    // Fields are read from memory each time, not from a copy.
+    let snapshot = *first;
+    mem::write_bytes(page, b"\x07\x00\x00\x00");
+    assert::is_eq(first.health, 7);
+    assert::is_eq(snapshot.health, 100);
+
+    // A nested field, and a field reached through a pointer.
+    first.position.x = 9.5;
+    assert::is_eq(first.position.y, 2.0);
+    first.next.health = 60;
+    assert::is_eq(second.health, 60);
+    assert::is_eq(total_health(first), 67);
+
+    // A pointer to a number.
+    let health = page as *u32;
+    assert::is_eq(*health, 7);
+
+    io::println("health {}, x {}", first.health, first.position.x);
+    mem::free_page(page, 4096)?;
+    Ok(())
+}

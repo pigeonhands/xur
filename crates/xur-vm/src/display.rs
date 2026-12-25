@@ -180,6 +180,9 @@ impl Interp<'_> {
                 format!("`{}`", ty.unwrap_or_default())
             }
             Value::List(_) => format!("`{}`", self.type_of(value)),
+            Value::Ptr(pointer) if pointer.pointee != Pointee::Unknown => {
+                format!("`{}`", self.type_of(value))
+            }
             other => other.kind().to_owned(),
         }
     }
