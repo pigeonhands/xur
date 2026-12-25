@@ -96,6 +96,7 @@ cli = [
     "dep:serde_json",
     "xur-runtime/serde",
     "std-default",
+    "xur-std/stub-config",
 ]
 
 # --- pass-through xur-std features (each also pulls the `std` member) ---

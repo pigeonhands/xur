@@ -128,7 +128,7 @@ runs the same thing.
 Steam > Slay the Spire 2 > Properties > Launch options:
 
 ```sh
-XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/sts2.xur LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so %command%
+xur stub launch --stub /path/to/xur/target/debug/libxur_stub.so --script /path/to/xur/xur-stub/example/hook_check/sts2.xur -- %command%
 ```
 
 Log: `/tmp/hook-check-sts2.log`.

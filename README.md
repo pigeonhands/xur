@@ -644,7 +644,7 @@ Xur VM: once loaded into a process it compiles and runs `.xur` scripts
 inside the target, with full access to the process's memory and modules.
 There are four ways to get it loaded:
 
-1. **`LD_PRELOAD`** at launch (below) — set `XUR_STUB_PATH` to the script.
+1. **[`xur stub launch`](#starting-a-game-xur-stub-launch)** — start a game with the stub preloaded (`LD_PRELOAD`), from Steam or a shell.
 2. **[`xur stub inject`](#attach-time-injection-xur-stub-inject)** — attach to an already-running process via ptrace.
 3. **[`xur stub generate-proxy`](#proxy-loading-xur-stub-generate-proxy)** — a proxy DLL/`.so` the game loads in place of a real library it depends on.
 4. **[`xur stub add-needed`](#direct-loading-xur-stub-add-needed)** — patch the game's own ELF to depend on the stub directly.
@@ -657,9 +657,6 @@ cargo build --release -p xur-stub
 
 # A single file, or a directory (its main.xur, or else every script in it):
 XUR_STUB_PATH=xur-stub/example/hello.xur LD_PRELOAD=target/release/libxur_stub.so sleep 1
-
-# Or via Steam launch options for a Unity game, with absolute paths:
-# XUR_STUB_PATH=/path/to/game_inspector.xur LD_PRELOAD=/path/to/libxur_stub.so %command%
 ```
 
 The stub does nothing in the crash reporters games start. `XUR_SKIP_LOAD`
@@ -670,6 +667,38 @@ Script code runs under the Cranelift JIT: the stub's `jit` feature is on by
 default, unlike `xur`'s. Each JIT decision — a function compiled, or left to the
 interpreter and why — is then written to the stub log (`/tmp/xur-stub.log`),
 the stub's equivalent of `xur run --jit-events`.
+
+### Starting a game: `xur stub launch`
+
+List the game in [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stubtoml),
+and give Steam the same launch options for every game (Properties > General >
+Launch options):
+
+```sh
+xur stub launch -- %command%
+```
+
+It adds the stub to `LD_PRELOAD`, so Steam's overlay keeps working, and then
+becomes the game's process. If something is wrong (no stub, a mistake in the
+config), the game starts without the stub, and `/tmp/xur-stub.log` says why.
+
+| Option | |
+|---|---|
+| `--script PATH` | run this script, whatever the config says |
+| `--config PATH` | read this config in place of the central one |
+| `--stub PATH` | load this stub library |
+
+`xur stub launch-options` prints the line to paste, with the full path of `xur`
+where Steam wouldn't find it. For one game, it also says if its entry is off or
+its script is missing, and with `--env` it prints plain variables, for a launch
+that doesn't need `xur`:
+
+```console
+$ xur stub launch-options --env SlayTheSpire2
+XUR_STUB_PATH=/home/me/mods/sts2/main.xur LD_PRELOAD="$LD_PRELOAD":/usr/lib/libxur_stub.so %command%
+```
+
+By hand, keep the `"$LD_PRELOAD":` part: without it Steam's overlay is dropped.
 
 ### Which script runs in which game: `xur-stub.toml`
 

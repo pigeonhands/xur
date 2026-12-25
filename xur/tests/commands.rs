@@ -250,3 +250,80 @@ fn the_repl_flushes_what_a_line_printed_before_prompting_again() {
     let printed = after_first_prompt.rsplit('\n').next().unwrap_or_default();
     assert!(printed.starts_with("shown"), "{screen:?}");
 }
+
+/// Runs `xur stub launch` on a shell that prints the variables a stub reads.
+#[cfg(target_os = "linux")]
+fn launched(directory: &TempDir, options: &[&str]) -> std::process::Output {
+    let mut arguments = vec!["stub", "launch"];
+    arguments.extend(options);
+    let show = "echo \"$LD_PRELOAD|$XUR_STUB_PATH|$XUR_STUB_CONFIG\"; exit 7";
+    arguments.extend(["--", "sh", "-c", show]);
+    std::process::Command::new(env!("CARGO_BIN_EXE_xur"))
+        .args(arguments)
+        .current_dir(&directory.0)
+        .env("XDG_CONFIG_HOME", &directory.0)
+        .env("LD_PRELOAD", "")
+        .env_remove("XUR_STUB_PATH")
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn launch_becomes_the_games_command_with_the_stub_added() {
+    let dir = TempDir::new("launch");
+    // Not a library: the loader says so and goes on.
+    dir.write("stub.so", "");
+    dir.write("mod.xur", "fn stub_main() {}");
+    dir.write("games.toml", "[stub]\nlinux = 'stub.so'");
+    let at = |file: &str| dir.0.canonicalize().unwrap().join(file);
+
+    let output = launched(&dir, &["--stub", "stub.so", "--script", "mod.xur"]);
+    let expected = format!("{}|{}|\n", at("stub.so").display(), at("mod.xur").display());
+    assert_eq!(stdout(&output), expected, "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(7));
+
+    let output = launched(&dir, &["--config", "games.toml"]);
+    let shown = stdout(&output);
+    assert!(shown.starts_with(&format!("{}||", at("stub.so").display())));
+    assert!(shown.ends_with("/games.toml\n"), "{shown}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn launch_starts_the_game_whatever_is_wrong() {
+    let dir = TempDir::new("launch-wrong");
+    dir.write("stub.so", "");
+    dir.write("broken.toml", "[game.a]\nscrpt = 'x'");
+    for (options, said) in [
+        (vec!["--stub", "none.so"], "none.so"),
+        (vec!["--stub", "stub.so", "--script", "no.xur"], "no.xur"),
+        (vec!["--config", "broken.toml"], "unknown field `scrpt`"),
+    ] {
+        let output = launched(&dir, &options);
+        assert_eq!(stdout(&output), "||\n", "{options:?}");
+        assert_eq!(output.status.code(), Some(7));
+        assert!(stderr(&output).contains(said), "{}", stderr(&output));
+    }
+}
+
+#[test]
+fn launch_options_are_one_line_for_a_listed_game() {
+    let dir = TempDir::new("launch-options");
+    dir.write(
+        "games.toml",
+        "[game.Mine]\nscript = 'gone.xur'\nenabled = false",
+    );
+    let options = |game: &str| {
+        let arguments = ["stub", "launch-options", "--config", "games.toml", game];
+        xur(&dir.0, &arguments, "")
+    };
+    let output = options("mine");
+    let line = stdout(&output);
+    assert!(line.contains(" stub launch --config "), "{line}");
+    assert!(line.ends_with("/games.toml -- %command%\n"), "{line}");
+    let notes = stderr(&output);
+    assert!(notes.contains("Mine is turned off"), "{notes}");
+    assert!(notes.contains("gone.xur is not there"), "{notes}");
+    assert!(!options("other").status.success());
+}

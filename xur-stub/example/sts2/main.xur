@@ -3,8 +3,7 @@
 //
 //     cargo build --release -p xur-stub
 //     # Steam > Slay the Spire 2 > Properties > Launch options:
-//     XUR_STUB_PATH=xur-stub/example/sts2/main.xur \
-//         LD_PRELOAD=target/release/libxur_stub.so %command%
+//     xur stub launch --script /path/to/xur/xur-stub/example/sts2/main.xur -- %command%
 //
 //     # Or inject into the already-running game (needs ptrace, e.g.
 //     # `sudo sysctl kernel.yama.ptrace_scope=0`):

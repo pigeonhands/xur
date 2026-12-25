@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -90,6 +91,42 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum StubCommand {
+    /// Start a game with the stub in it.
+    ///
+    /// For a game launcher's options, such as Steam's:
+    /// `xur stub launch -- %command%`. The script is the one `xur-stub.toml` lists
+    /// for the game (see `man xur.stub`), so the line is the same for each. The
+    /// stub is added to `LD_PRELOAD`, which keeps the launcher's own overlay. If
+    /// something is wrong, the game starts without the stub and the stub's log
+    /// says why. Linux only.
+    Launch {
+        /// Run this `.xur` file or directory, whatever the config says.
+        #[arg(long, value_name = "PATH")]
+        script: Option<PathBuf>,
+        /// Read this config in place of `~/.config/xur/xur-stub.toml`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// The stub library to use instead of the one found.
+        #[arg(long, value_name = "PATH")]
+        stub: Option<PathBuf>,
+        /// The game's command, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+    /// Print the launch options to give Steam for a game.
+    LaunchOptions {
+        /// A game `xur-stub.toml` lists; all of them if not given.
+        game: Option<String>,
+        /// Read this config in place of `~/.config/xur/xur-stub.toml`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Print environment variables, which need no `xur` to launch.
+        ///
+        /// They name the game's script and stub as the config does now, so they have
+        /// to be printed again when it changes.
+        #[arg(long = "env")]
+        variables: bool,
+    },
     /// Run a script inside a running process.
     ///
     /// Injects `libxur_stub.so`, which does for a process that is already running

@@ -5,8 +5,7 @@
 //
 //     cargo build --release -p xur-stub
 //     # Steam > <game> > Properties > Launch options (a native-Linux Mono game):
-//     XUR_STUB_PATH=xur-stub/example/mono_hello.xur \
-//         LD_PRELOAD=target/release/libxur_stub.so %command%
+//     xur stub launch --script /path/to/xur/xur-stub/example/mono_hello.xur -- %command%
 //
 // For a Windows game under Proton, inject xur_stub.dll via a generated proxy
 // DLL instead (see `xur stub generate-proxy`).

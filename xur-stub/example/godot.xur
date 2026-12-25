@@ -4,8 +4,7 @@
 //
 //     cargo build --release -p xur-stub
 //     # Steam > game > Properties > Launch options:
-//     XUR_STUB_PATH=xur-stub/example/godot.xur \
-//         LD_PRELOAD=target/release/libxur_stub.so %command%
+//     xur stub launch --script /path/to/xur/xur-stub/example/godot.xur -- %command%
 
 use std::io;
 use std::re::proc;

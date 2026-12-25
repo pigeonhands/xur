@@ -4,8 +4,7 @@
 // process info alongside time-scale controls.
 //
 //     cargo build --release -p xur-stub
-//     XUR_STUB_PATH=xur-stub/example/egui_overlay.xur \
-//         LD_PRELOAD=target/release/libxur_stub.so %command%
+//     xur stub launch --script /path/to/xur/xur-stub/example/egui_overlay.xur -- %command%
 
 use std::fmt;
 use std::xur;

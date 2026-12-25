@@ -43,6 +43,22 @@ xur \- run and inspect Xur programs
 .B xur lsp
 .RB [ \-\-stdio ]
 .br
+.B xur stub launch
+.RB [ \-\-script
+.IR path ]
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-stub
+.IR path ]
+.B \-\-
+.IR command ...
+.br
+.B xur stub launch\-options
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-env ]
+.RI [ game ]
+.br
 .B xur stub inject
 .RB ( \-\-pid
 .IR pid " | "
@@ -370,6 +386,72 @@ into another process, where it runs Xur scripts; see
 .BR xur.stub (7)
 for what the stub does once loaded.
 .TP
+.B stub launch \fR[\fIoptions\fR]\fB \-\- \fIcommand\fR...
+Start
+.I command
+with the stub in it. This is what to give a game launcher; in Steam's launch
+options, for every game:
+.IP
+.nf
+xur stub launch \-\- %command%
+.fi
+.IP
+The stub runs the script that
+.B xur\-stub.toml
+lists for the game (see
+.BR xur.stub (7),
+THE CONFIG FILE). It is added to what
+.B LD_PRELOAD
+holds already, so a launcher's own overlay still loads.
+.B xur
+then becomes the command, which keeps its process ID and its exit status.
+.IP
+If the stub, the config or the script can't be used, the reason goes to
+standard error and
+.BR /tmp/xur\-stub.log ,
+and the game starts without the stub. Linux only.
+.RS
+.TP
+.B \-\-script \fIpath\fR
+Run this
+.B .xur
+file or directory, whatever the config says of the game, even that it is
+turned off.
+.TP
+.B \-\-config \fIpath\fR
+Read this config in place of
+.BR ~/.config/xur/xur\-stub.toml .
+.TP
+.B \-\-stub \fIpath\fR
+The stub library to load. By default the one the config's
+.B [stub]
+names, or else the one
+.B stub path
+finds.
+.RE
+.TP
+.B stub launch\-options \fR[\fIoptions\fR] [\fIgame\fR]
+Print the line to paste into Steam's launch options for
+.IR game ,
+one the config lists, with a note if it is turned off or its script is
+missing. Without a game, print the line that suits them all.
+.RS
+.TP
+.B \-\-env
+Print the environment variables instead, for a launch without
+.BR xur :
+.BR XUR_STUB_PATH " and " LD_PRELOAD ,
+or for a game with a
+.B proxy_dll
+.BR XUR_STUB_PATH " and " WINEDLLOVERRIDES .
+They hold paths, so print them again when the config changes. Without a game,
+print those of every game listed.
+.TP
+.B \-\-config \fIpath\fR
+As for
+.BR "stub launch" .
+.RE
+.TP
 .B stub inject \fR(\fB\-\-pid \fIpid\fR | \fB\-\-name \fIname\fR) [\fIoptions\fR] \fIscript\fR
 Load the stub into a running process (Linux x86-64, via ptrace) and run
 .I script
@@ -533,6 +615,15 @@ xur debug tokens example/main.xur
 .fi
 .RE
 .PP
+Print the launch options for a game in
+.BR xur\-stub.toml :
+.PP
+.RS
+.nf
+xur stub launch\-options SlayTheSpire2
+.fi
+.RE
+.PP
 Run a script inside a running game:
 .PP
 .RS
@@ -620,6 +711,10 @@ Interrupted with no program running, or a second time.
 .TP
 .B ~/.xur_history
 The REPL's history.
+.TP
+.B ~/.config/xur/xur\-stub.toml
+Which script the stub runs in which game; see
+.BR xur.stub (7).
 .TP
 .B /tmp/xur-stub.log
 The stub's log, in the process it runs in.

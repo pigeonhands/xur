@@ -8,8 +8,7 @@
 //
 //     cargo build --release -p xur-stub
 //     # Steam > game > Properties > Launch options:
-//     XUR_STUB_PATH=/path/to/xur/xur-stub/example/game_inspector.xur \
-//         LD_PRELOAD=/path/to/xur/target/release/libxur_stub.so %command%
+//     xur stub launch --script /path/to/xur/xur-stub/example/game_inspector.xur -- %command%
 //
 // Or, for the process info only, in any program that stays up a moment:
 //

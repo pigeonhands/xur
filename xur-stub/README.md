@@ -50,6 +50,13 @@ XUR_STUB_PATH=mod.xur LD_PRELOAD=target/release/libxur_stub.so sleep 1
 cos(0) = 0.5, cos(1) = 0.5403023058681398
 ```
 
+For a game, list it in [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stubtoml)
+and make its launch options in Steam:
+
+```sh
+xur stub launch -- %command%
+```
+
 The library is loaded into every program the first one starts. It does nothing in
 the crash reporters games start, or in the programs you list in `XUR_SKIP_LOAD`
 (`XUR_SKIP_LOAD=crashpad_handler,launcher`) in their place.

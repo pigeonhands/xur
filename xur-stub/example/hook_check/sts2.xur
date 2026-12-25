@@ -10,8 +10,7 @@
 //
 //     cargo build --release -p xur-stub
 //     # Steam > Slay the Spire 2 > Properties > Launch options:
-//     XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/sts2.xur \
-//         LD_PRELOAD=/path/to/xur/target/release/libxur_stub.so %command%
+//     xur stub launch --script /path/to/xur/xur-stub/example/hook_check/sts2.xur -- %command%
 //
 // The cases, and the method each one hooks (all in sts2.dll):
 //   01_instance_int_passthrough   NGame._Notification(int), called by the

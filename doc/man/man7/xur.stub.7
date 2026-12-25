@@ -3,6 +3,7 @@
 xur.stub \- running Xur scripts inside another process
 .SH SYNOPSIS
 .nf
+xur stub launch \-\- ./game
 XUR_STUB_PATH=mod.xur LD_PRELOAD=libxur_stub.so ./game
 xur stub inject \-\-pid 1234 mod.xur
 .fi
@@ -31,11 +32,20 @@ under
 so one script can tell which way it was started.
 .SH LOADING THE STUB
 .TP
+.B xur stub launch
+Start the host with the stub preloaded, as below, after what is preloaded
+already. In Steam's launch options:
+.BR "xur stub launch \-\- %command%" .
+See
+.BR xur (1).
+.TP
 .B LD_PRELOAD
 Start the host with
 .B LD_PRELOAD=/path/to/libxur_stub.so
 (and usually
 .BR XUR_STUB_PATH ).
+Steam sets the variable for its overlay: keep what is in it with
+.BR \(dqLD_PRELOAD=$LD_PRELOAD:/path/to/libxur_stub.so\(dq .
 The stub's constructor runs before the host's
 .BR main .
 It starts a thread that compiles and runs the scripts, and returns at once,

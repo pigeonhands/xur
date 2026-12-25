@@ -29,6 +29,7 @@ xur run script.xur
 | `xur debug tokens\|ast\|resolve\|bytecode <file>` | Prints the output of one compiler stage. |
 | `xur debug api [--json]` | Lists every native module of the build with its functions and types. |
 | `xur debug jit [--fn <path>] [--ir] <file>` | What the JIT would do with each function, and why. |
+| `xur stub launch\|launch-options` | Starts a game with the stub in it, and prints the line to give Steam. |
 | `xur stub inject\|path\|generate-proxy\|add-needed` | Gets the stub into another process. |
 
 `man xur` (`doc/man/man1/xur.1`) describes each in full.
