@@ -110,6 +110,37 @@ fn a_typed_list_takes_only_items_of_its_type() {
     );
 }
 
+/// What an untyped list is inferred for (a list's items, a variable) takes
+/// untyped lists, and typed ones, as the runtime does.
+#[test]
+fn an_untyped_list_goes_where_one_was_before() {
+    assert_errors(
+        "fn main() {
+    let rows = [];
+    rows.push([\"a\", 1]);
+    rows.push([\"b\", 2]);
+    rows.push([\"c\"]);
+    rows[0] = [\"d\", 4];
+    let row = [\"a\", 1];
+    row = [\"b\", 2];
+    row = [\"c\"];
+    let groups = [[[\"a\", 1]]];
+    groups.push([[\"b\", 2]]);
+    let pair = (1, [\"a\", 1]);
+    pair = (2, [\"b\", 2]);
+}",
+        &[],
+    );
+    assert_errors(
+        "fn main() {
+    let rows = [];
+    rows.push([\"a\"]);
+    rows.push([\"b\", 2]);
+}",
+        &["4:15: expected `[str]`, found an untyped list"],
+    );
+}
+
 /// A list literal takes the float width it's declared with; a list that has
 /// one already is of no other.
 #[test]

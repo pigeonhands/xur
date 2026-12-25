@@ -180,6 +180,11 @@ impl FnCtxt<'_, '_> {
         if matches!(e, Ty::Var(_)) || matches!(f, Ty::Var(_)) {
             return self.table.unify(&e, &f);
         }
+        // An untyped list is written `[_]`, and takes any list; it passes for
+        // no other.
+        if e == Ty::Untyped {
+            return true;
+        }
         if f == Ty::Untyped {
             return false;
         }
