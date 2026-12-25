@@ -1,6 +1,6 @@
 [package]
 name = "xur-wasm"
-version = "0.1.16"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
@@ -11,7 +11,7 @@ categories = ["wasm", "development-tools"]
 
 [dependencies]
 # `wasm`: every xur crate plus the xur-std features that run in the browser.
-xur = { path = "../../xur", version = "0.1.16", default-features = false, features = ["wasm"] }
+xur = { path = "../../xur", version = "0.2.0", default-features = false, features = ["wasm"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -29,16 +29,4 @@ chrono = { version = "0.4", default-features = false, features = ["wasmbind", "c
 
 [dev-dependencies]
 # Tests that share a .NET module between Rust and a script.
-hao = { version = "0.0.25", features = ["reflect"] }
-
-# This crate is outside the workspace, so the workspace's patches do not reach
-# it: the same local checkouts of the unpublished sibling crates, relative to
-# this directory.
-[patch.crates-io]
-hao = { path = "../../../hao/core/hao" }
-hao-macros = { path = "../../../hao/core/hao-macros" }
-hao-il2cpp = { path = "../../../hao/game/hao-il2cpp" }
-hao-vm = { path = "../../../hao/tools/hao-vm" }
-hao-obf = { path = "../../../hao/tools/hao-obf" }
-hao-deob = { path = "../../../hao/tools/hao-deob" }
-pewter = { path = "../../../pewter" }
+hao = { version = "0.0.26", features = ["reflect"] }

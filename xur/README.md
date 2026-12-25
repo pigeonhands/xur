@@ -94,12 +94,12 @@ behind a feature of that name:
 
 ```toml
 # Only the .NET assembly reader and the pipeline to run scripts that use it:
-xur = { version = "0.1", default-features = false, features = [
+xur = { version = "0.2", default-features = false, features = [
     "parser", "resolve", "runtime", "vm", "re-dotnet",
 ] }
 
 # A wasm interpreter:
-xur = { version = "0.1", default-features = false, features = ["wasm"] }
+xur = { version = "0.2", default-features = false, features = ["wasm"] }
 ```
 
 See the [project README](https://github.com/pigeonhands/xur) for the language and

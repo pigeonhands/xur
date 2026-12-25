@@ -37,7 +37,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-xur-wasm = "0.1"
+xur-wasm = "0.2"
 ```
 
 ```rust

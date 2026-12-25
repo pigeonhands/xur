@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 xur-resolve.workspace = true
 xur-runtime.workspace = true
 xur-std = { workspace = true, default-features = false, features = ["os"] }
-stubbing = { version = "0.1.1", default-features = false }
+stubbing = { version = "0.2.0", default-features = false }
 xur-vm.workspace = true
 xur-span.workspace = true
 ctor = { version = "1.0", optional = true }
@@ -27,7 +27,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 hooking = { workspace = true, optional = true, features = ["native"] }
 hao-runtime = { workspace = true, optional = true }
-hao-mono-unity = { version = "0.0.2", optional = true }
+hao-mono-unity = { version = "0.0.3", optional = true }
 unrealkit = { workspace = true, optional = true }
 runga = { version = "0.1", optional = true }
 hao = { workspace = true, optional = true, features = ["native"] }

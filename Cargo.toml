@@ -8,27 +8,27 @@ exclude = ["crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.1.16"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
 
 
 [workspace.dependencies]
-xur-ast = { path = "crates/xur-ast", version = "0.1.16" }
-xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.16" }
-xur-errors = { path = "crates/xur-errors", version = "0.1.16" }
-xur-jit = { path = "crates/xur-jit", version = "0.1.16" }
-xur-macros = { path = "crates/xur-macros", version = "0.1.16" }
-xur-parser = { path = "crates/xur-parser", version = "0.1.16" }
-xur-resolve = { path = "crates/xur-resolve", version = "0.1.16" }
-xur-runtime = { path = "crates/xur-runtime", version = "0.1.16" }
-xur-std = { path = "crates/xur-std", version = "0.1.16" }
-xur-vm = { path = "crates/xur-vm", version = "0.1.16" }
-xur-span = { path = "crates/xur-span", version = "0.1.16" }
-xur-lsp = { path = "crates/xur-lsp", version = "0.1.16" }
-xur-types = { path = "crates/xur-types", version = "0.1.16" }
-xur-stub = { path = "xur-stub", version = "0.1.16", default-features = false }
+xur-ast = { path = "crates/xur-ast", version = "0.2.0" }
+xur-bytecode = { path = "crates/xur-bytecode", version = "0.2.0" }
+xur-errors = { path = "crates/xur-errors", version = "0.2.0" }
+xur-jit = { path = "crates/xur-jit", version = "0.2.0" }
+xur-macros = { path = "crates/xur-macros", version = "0.2.0" }
+xur-parser = { path = "crates/xur-parser", version = "0.2.0" }
+xur-resolve = { path = "crates/xur-resolve", version = "0.2.0" }
+xur-runtime = { path = "crates/xur-runtime", version = "0.2.0" }
+xur-std = { path = "crates/xur-std", version = "0.2.0" }
+xur-vm = { path = "crates/xur-vm", version = "0.2.0" }
+xur-span = { path = "crates/xur-span", version = "0.2.0" }
+xur-lsp = { path = "crates/xur-lsp", version = "0.2.0" }
+xur-types = { path = "crates/xur-types", version = "0.2.0" }
+xur-stub = { path = "xur-stub", version = "0.2.0", default-features = false }
 strum = { version = "0.27", features = ["derive"] }
 unicode-ident = "1.0"
 thiserror = "2.0"
@@ -36,27 +36,27 @@ anyhow = "1.0"
 ariadne = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
-pewter = { version = "0.0.14", features = ["reflect"] }
-procodile = { version = "0.3.8", default-features = false, features = [
+pewter = { version = "0.0.15", features = ["reflect"] }
+procodile = { version = "0.3.9", default-features = false, features = [
     "reflect",
     "inject",
 ] }
 bitflags = "2.13"
-hao = { version = "0.0.25", features = ["reflect"] }
-hao-il2cpp = { version = "0.0.20", features = ["reflect"] }
-hao-runtime = { version = "0.0.22", features = ["reflect"] }
-hao-il2cpp-runtime = { version = "0.0.10", features = ["reflect"] }
-hao-il2cpp-unity = { version = "0.0.11", features = ["reflect"] }
-hao-godot = { version = "0.0.21", features = ["reflect"] }
-hao-vm = { version = "0.0.5" }
-hao-obf = { version = "0.0.5", default-features = false, features = [
+hao = { version = "0.0.26", features = ["reflect"] }
+hao-il2cpp = { version = "0.0.21", features = ["reflect"] }
+hao-runtime = { version = "0.0.23", features = ["reflect"] }
+hao-il2cpp-runtime = { version = "0.0.11", features = ["reflect"] }
+hao-il2cpp-unity = { version = "0.0.12", features = ["reflect"] }
+hao-godot = { version = "0.0.22", features = ["reflect"] }
+hao-vm = { version = "0.0.6" }
+hao-obf = { version = "0.0.6", default-features = false, features = [
     "reflect",
 ] }
-hao-deob = { version = "0.0.5", features = ["reflect"] }
-native = { version = "0.1" }
+hao-deob = { version = "0.0.6", features = ["reflect"] }
+native = { version = "0.2" }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
-hooking = "0.9"
+hooking = "0.10"
 iced-x86 = "1.21"
 ureq = "3.0"
 regex = "1.13"
@@ -105,30 +105,3 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 debug = true
-
-# Local development: build against the local hao checkout, whose master carries
-# the Mono invoke path and hao-mono-unity texture readback, until they're
-# published. The whole hao family is patched together so each crate builds
-# against the same hao. hooking is patched to the local hooking-rs checkout,
-# whose master has the signature-aware hooks and HookGuard xur-stub uses, and
-# stubbing to the local checkout hooking-rs builds against, so there is one.
-# runga, the game overlay, is unpublished: the local checkout.
-# (A worktree under ~/src/claude-worktrees resolves these through symlinks
-# there to the local checkouts.)
-[patch.crates-io]
-hao = { path = "../hao/core/hao" }
-hao-macros = { path = "../hao/core/hao-macros" }
-hao-runtime = { path = "../hao/runtime/hao-runtime" }
-hao-il2cpp = { path = "../hao/game/hao-il2cpp" }
-hao-il2cpp-runtime = { path = "../hao/game/hao-il2cpp-runtime" }
-hao-il2cpp-unity = { path = "../hao/game/hao-il2cpp-unity" }
-hao-godot = { path = "../hao/game/hao-godot" }
-hao-mono-unity = { path = "../hao/game/hao-mono-unity" }
-runga = { path = "../runga" }
-hao-vm = { path = "../hao/tools/hao-vm" }
-hao-obf = { path = "../hao/tools/hao-obf" }
-hao-deob = { path = "../hao/tools/hao-deob" }
-hooking = { path = "../hooking-rs/hooking" }
-stubbing = { path = "../stubbing" }
-pewter = { path = "../pewter" }
-native = { path = "../native" }

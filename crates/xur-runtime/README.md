@@ -26,7 +26,7 @@ implemented in Rust, and the conversions between Rust values and Xur values.
 
 ```toml
 [dependencies]
-xur-runtime = { version = "0.1", features = ["testing"] }
+xur-runtime = { version = "0.2", features = ["testing"] }
 facet = "=0.50.0-rc.7"
 ```
 

@@ -74,7 +74,7 @@ it can provide:
 
 ```toml
 [dependencies]
-xur-std = { version = "0.1", default-features = false, features = ["json", "regex"] }
+xur-std = { version = "0.2", default-features = false, features = ["json", "regex"] }
 ```
 
 Part of the [Xur](https://github.com/pigeonhands/xur) workspace; the `xur`

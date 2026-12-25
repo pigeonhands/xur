@@ -463,7 +463,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.25"
+version = "0.0.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cef39742db761c36dbe1a96bed0ffe3ef2b30225c22b2fbaa8ad17978a6d1adf"
 dependencies = [
  "bitflags",
  "facet",
@@ -476,7 +478,9 @@ dependencies = [
 
 [[package]]
 name = "hao-deob"
-version = "0.0.5"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ee50171578b894a51cb4774f80fdcec2a15ccd44a839b81fc0b75a6599dffb6"
 dependencies = [
  "facet",
  "flate2",
@@ -487,7 +491,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.20"
+version = "0.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "132c14cccbe5801611b4cae21e63704221e204548b8769f526f4ae0ccc97fd57"
 dependencies = [
  "facet",
  "hao",
@@ -497,7 +503,9 @@ dependencies = [
 
 [[package]]
 name = "hao-macros"
-version = "0.0.3"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6a3951b6441914374f2013e0d6ebbf86d3a8159eff4bc028940cf3e3be8ef0"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -507,7 +515,9 @@ dependencies = [
 
 [[package]]
 name = "hao-obf"
-version = "0.0.5"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7201804f9249a352c3de14def15d6da304fa0a94d687fd9a7d19e321eb37c20"
 dependencies = [
  "facet",
  "hao",
@@ -516,7 +526,9 @@ dependencies = [
 
 [[package]]
 name = "hao-vm"
-version = "0.0.5"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef01f96f9341b04a64e5a5630eff214e902c0e494d0dd79ba9da7f28ec5e61d3"
 dependencies = [
  "facet",
  "flate2",
@@ -752,7 +764,9 @@ dependencies = [
 
 [[package]]
 name = "pewter"
-version = "0.0.14"
+version = "0.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "172c4b91c89a807eb9aad6e7f87a72e4d25e6fdcb313cf609ee1c3d1814a6e73"
 dependencies = [
  "bitflags",
  "facet",
@@ -1394,7 +1408,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xur"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1410,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "strum 0.27.2",
  "xur-span",
@@ -1418,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "xur-ast",
  "xur-errors",
@@ -1428,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -1436,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "xur-macros"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1444,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "strum 0.27.2",
  "thiserror",
@@ -1456,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -1468,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "dashmap",
  "facet",
@@ -1481,14 +1495,14 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "strum 0.27.2",
 ]
 
 [[package]]
 name = "xur-std"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "bitflags",
  "chrono",
@@ -1520,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "xur-types"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "xur-ast",
  "xur-errors",
@@ -1530,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "facet",
  "parking_lot",
@@ -1544,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "xur-wasm"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
