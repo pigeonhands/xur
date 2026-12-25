@@ -64,6 +64,44 @@ fn the_stub_does_nothing_in_a_listed_program() {
     assert!(starts_in("crashpad_handler", Some("")));
 }
 
+/// The stub is loaded into the wrapper, the game and the game's child alike:
+/// `sh` runs `game`, a copy of it, which runs `true`.
+#[test]
+fn a_config_has_the_script_run_in_the_listed_program_only() {
+    let folder = std::env::temp_dir().join(format!("xur-config-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let game = folder.join("game");
+    let copied = Command::new("cp").arg("/bin/sh").arg(&game).status();
+    assert!(copied.unwrap().success());
+    std::fs::write(
+        folder.join("mod.xur"),
+        "fn stub_main() { std::io::eprintln(\"the mod runs\"); }",
+    )
+    .unwrap();
+    let config = folder.join("config.toml");
+    let run = |entry: &str| {
+        std::fs::write(&config, format!("[game.Game]\nscript = 'mod.xur'\n{entry}")).unwrap();
+        let output = Command::new("sh")
+            .arg("-c")
+            // More than one command, so that neither shell becomes its last.
+            .arg(format!("{} -c 'true; sleep 2; true'; true", game.display()))
+            .env("LD_PRELOAD", stub_library())
+            .env("XUR_STUB_CONFIG", &config)
+            .env_remove(xur_stub::SCRIPT_PATH_VARIABLE)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let on = run("");
+    assert_eq!(on.matches("the mod runs").count(), 1, "{on}");
+    assert!(on.contains(": no entry in"), "{on}");
+    let off = run("enabled = false");
+    assert!(!off.contains("the mod runs"), "{off}");
+    assert!(off.contains("game: turned off in"), "{off}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A script's thread that nothing joins, in a script that never returns.
 #[test]
 fn the_error_of_a_thread_nothing_joins_is_logged() {

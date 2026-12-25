@@ -31,9 +31,11 @@
 //!
 //! # Where scripts come from
 //!
-//! In order: the file or directory named by `XUR_STUB_PATH`; the path in a
-//! `xur-script` file next to the host's executable; an `xur` directory next
-//! to it. An injector can instead hand a path to `xur_stub_run` once the stub
+//! In order: the file or directory named by `XUR_STUB_PATH`; the host's entry
+//! in the `xur-stub.toml` next to its executable, and then in the user's
+//! central one (or the one `XUR_STUB_CONFIG` names), see
+//! [`xur_std::stub_config`]; the path in a `xur-script` file next to the
+//! executable; an `xur` directory next to it. An injector can instead hand a path to `xur_stub_run` once the stub
 //! is loaded.
 //!
 //! # Where it does nothing
@@ -104,10 +106,13 @@ use xur_runtime::Registry;
 use xur_span::RealFileLoader;
 use xur_vm::Vm;
 
+use script_source::ScriptSource;
+
 mod crash;
 mod jit_events;
 mod loaded_library;
 mod log_file;
+mod script_source;
 mod skipped_program;
 mod stub;
 
@@ -204,20 +209,16 @@ fn init() {
     log(format_args!("init"));
     stub::at_load();
 
-    // Only auto-run scripts when a source is configured here: the LD_PRELOAD
-    // path, via XUR_STUB_PATH, a `xur-script` pointer file, or an `xur` dir
-    // next to the host. When injected at attach-time there is no source — the
-    // script is handed over later through xur_stub_run — so return promptly
-    // and let the host keep running.
-    let dir = match script_dir() {
-        Ok(d) => d,
+    // A stub injected at attach-time has no source: its script is handed over
+    // later through xur_stub_run, so return promptly and let the host run on.
+    match script_source::script_source() {
+        Ok(ScriptSource::Run(path)) => spawn_pipeline("xur-stub", path),
+        Ok(ScriptSource::Nothing(reason)) => log_nothing_to_run(format_args!("{reason}")),
         Err(e) => {
-            log_nothing_to_run(format_args!("{e}"));
-            return;
+            LOG_FILE.start();
+            log(format_args!("{e}"));
         }
-    };
-
-    spawn_pipeline("xur-stub", dir);
+    }
 }
 
 /// Compile every script under `path`, run their `ctor()`s, then launch their
@@ -387,59 +388,6 @@ fn run_main(script: &Script) -> Result<(), String> {
     result
         .map(|_| ())
         .map_err(|e| format!("runtime error: {}", e.message()))
-}
-
-fn script_dir() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var(SCRIPT_PATH_VARIABLE) {
-        let p = PathBuf::from(path);
-        if p.is_dir() || p.is_file() {
-            return Ok(p);
-        }
-        return Err(format!("{SCRIPT_PATH_VARIABLE}={}: not found", p.display()));
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let dir = exe.parent().ok_or("cannot determine exe directory")?;
-    resolve_from_dir(dir)
-}
-
-/// Resolve the script source from the stub's own directory, without consulting
-/// `XUR_STUB_PATH`. In order:
-///
-/// 1. A `xur-script` pointer file — its (trimmed) contents is a path to the
-///    real script or directory, absolute or relative to `dir`. This lets an
-///    injected stub run a script elsewhere (e.g. a repo checkout) without
-///    setting an environment variable, which is awkward through a launcher.
-/// 2. A `xur/` directory next to the stub.
-fn resolve_from_dir(dir: &Path) -> Result<PathBuf, String> {
-    let pointer = dir.join("xur-script");
-    if pointer.is_file() {
-        let contents = std::fs::read_to_string(&pointer)
-            .map_err(|e| format!("reading {}: {e}", pointer.display()))?;
-        let target = contents.trim();
-        if target.is_empty() {
-            return Err(format!("{}: empty pointer file", pointer.display()));
-        }
-        let p = PathBuf::from(target);
-        let p = if p.is_absolute() { p } else { dir.join(p) };
-        if p.is_dir() || p.is_file() {
-            return Ok(p);
-        }
-        return Err(format!(
-            "{} points at {}: not found",
-            pointer.display(),
-            p.display()
-        ));
-    }
-
-    let xur_dir = dir.join("xur");
-    if xur_dir.is_dir() {
-        Ok(xur_dir)
-    } else {
-        Err(format!(
-            "no scripts: set {SCRIPT_PATH_VARIABLE}, add a `xur-script` file, or create {}",
-            xur_dir.display()
-        ))
-    }
 }
 
 fn find_scripts(path: &Path) -> Result<Vec<PathBuf>, String> {

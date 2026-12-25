@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 xur-resolve.workspace = true
 xur-runtime.workspace = true
-xur-std = { workspace = true, default-features = false, features = ["os"] }
+xur-std = { workspace = true, default-features = false, features = ["os", "stub-config"] }
 stubbing = { version = "0.2.0", default-features = false }
 xur-vm.workspace = true
 xur-span.workspace = true

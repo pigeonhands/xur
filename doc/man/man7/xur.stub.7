@@ -82,6 +82,11 @@ if set: a
 file, or a directory. If it names neither, the stub logs an error and
 runs nothing.
 .IP 2. 4
+Otherwise, a config that lists the host: the
+.B xur\-stub.toml
+beside the host executable, then the user's central one. See
+.BR "THE CONFIG FILE" .
+.IP 3. 4
 Otherwise, a file named
 .B xur\-script
 beside the host executable
@@ -92,7 +97,7 @@ directory \(em to the
 file or directory to run. This points an injected stub at a script
 elsewhere (e.g. a repository checkout) without setting an environment
 variable, which is awkward to pass through a game launcher.
-.IP 3. 4
+.IP 4. 4
 Otherwise, a directory named
 .B xur
 beside the host executable
@@ -113,6 +118,69 @@ loads
 from it (see
 .BR xur.lang (7),
 USE DECLARATIONS).
+.SH THE CONFIG FILE
+.B xur\-stub.toml
+says which script runs in which program, so that a launcher's options need
+not:
+.PP
+.nf
+[game.SlayTheSpire2]
+script = "~/mods/sts2/main.xur"
+
+[game."Risk of Rain 2"]
+script = "~/mods/ror2/main.xur"
+proxy_dll = "winhttp"
+enabled = false
+
+[stub]
+linux = "~/src/xur/target/release/libxur_stub.so"
+.fi
+.PP
+The stub looks for the host in the one beside the host executable first, then
+in the central one:
+.B $XDG_CONFIG_HOME/xur/xur\-stub.toml
+.RB ( ~/.config
+by default), on Windows
+.BR %APPDATA%\exur\exur\-stub.toml ,
+or the file
+.B XUR_STUB_CONFIG
+names in its place.
+.TP
+.BI [game. name ]
+An entry for the program whose file name is
+.IR name .
+Case doesn't matter, and an ending
+.BR .exe ", " .x86_64 " or " .x86
+is ignored on both sides. A name with spaces is quoted.
+.TP
+.BI "script = " path
+The
+.B .xur
+file or directory to run. Required. In every path
+.B ~
+is the home directory, and a relative one starts at the config's directory.
+.TP
+.BI "enabled = " false
+Turn the entry off: nothing runs in the program, not even what a later source
+gives.
+.TP
+.BI "proxy_dll = " library
+For a Windows game: have
+.B xur stub launch
+put a proxy of this library in the game's folder; see
+.BR xur (1).
+The stub itself doesn't read it.
+.TP
+.BR "[stub] linux" ", " windows
+The stub libraries for
+.B xur stub launch
+to use in place of the installed ones.
+.PP
+A mistake in the file, or a script that isn't there, is an error in the log and
+nothing runs. In a program no source names, the log gets one line with the
+program's name, such as
+.BR "Game.x86_64: no entry in ~/.config/xur/xur\-stub.toml" :
+the name to use when an entry didn't match.
 .SH LIFECYCLE
 .TP
 .B ctor()
@@ -393,12 +461,15 @@ Data types of the engine libraries the modules above are built on.
 .B XUR_STUB_PATH
 The script file or directory to run when the stub loads.
 .TP
+.B XUR_STUB_CONFIG
+A config to read in place of the user's central one.
+.TP
 .B XUR_SKIP_LOAD
 The programs the stub does nothing in: file names separated by commas, in any
 case, with or without
 .IR .exe .
 A preloaded library is also loaded into the programs a game starts, and there
-it would empty the log and run the scripts again. Not set, the list is of crash
+it would run the scripts again. Not set, the list is of crash
 reporters:
 .IP
 .nf
@@ -415,17 +486,17 @@ How to load the stub into a program at launch on Linux.
 .B /tmp/xur-stub.log
 The stub's log.
 .TP
+.IB "<host exe dir>" /xur\-stub.toml
+.TQ
+.B ~/.config/xur/xur\-stub.toml
+Which script runs in which program; see
+.BR "THE CONFIG FILE" .
+.TP
 .IB "<host exe dir>" /xur\-script
-A pointer file read when
-.B XUR_STUB_PATH
-isn't set: its contents are a path to the script or directory to run.
+A pointer file read when nothing above names a script: its contents are a path to the script or directory to run.
 .TP
 .IB "<host exe dir>" /xur/
-Where scripts are looked for when neither
-.B XUR_STUB_PATH
-nor a
-.B xur\-script
-file is present.
+Where scripts are looked for last.
 .SH EXAMPLES
 A script that hooks early and then runs alongside the host:
 .PP

@@ -4,40 +4,39 @@ use std::sync::Arc;
 use xur_resolve::Program;
 use xur_span::MemoryFileLoader;
 
-use crate::{compile_scripts_from, make_registry, resolve_from_dir};
+use crate::script_source::scripts_in;
+use crate::{compile_scripts_from, make_registry};
 
 #[test]
-fn resolve_from_dir_cases() {
+fn a_directory_gives_scripts_by_pointer_or_by_an_xur_directory() {
     let folder = tempfile::tempdir().unwrap();
     let dir = folder.path().to_path_buf();
 
-    // Nothing configured -> error naming the options.
-    let err = resolve_from_dir(&dir).unwrap_err();
-    assert!(err.contains("xur-script"), "{err}");
+    assert_eq!(scripts_in(&dir), Ok(None));
 
     // A `xur/` directory next to the stub is used as a fallback.
     let xur_dir = dir.join("xur");
     std::fs::create_dir_all(&xur_dir).unwrap();
-    assert_eq!(resolve_from_dir(&dir).unwrap(), xur_dir);
+    assert_eq!(scripts_in(&dir), Ok(Some(xur_dir)));
 
     // A `xur-script` pointer file takes precedence and can point elsewhere.
     let target = dir.join("elsewhere");
     std::fs::create_dir_all(&target).unwrap();
     let pointer = dir.join("xur-script");
     std::fs::write(&pointer, format!("{}\n", target.display())).unwrap();
-    assert_eq!(resolve_from_dir(&dir).unwrap(), target);
+    assert_eq!(scripts_in(&dir), Ok(Some(target.clone())));
 
     // Relative pointer resolves against the stub's directory, and may name
     // a file directly.
     std::fs::write(target.join("main.xur"), "fn main() {}").unwrap();
     std::fs::write(&pointer, "elsewhere/main.xur").unwrap();
-    assert_eq!(resolve_from_dir(&dir).unwrap(), target.join("main.xur"));
+    assert_eq!(scripts_in(&dir), Ok(Some(target.join("main.xur"))));
 
     // Empty pointer, and a pointer at a missing path, both error.
     std::fs::write(&pointer, "   \n").unwrap();
-    assert!(resolve_from_dir(&dir).unwrap_err().contains("empty"));
+    assert!(scripts_in(&dir).unwrap_err().contains("empty"));
     std::fs::write(&pointer, "/no/such/path/here").unwrap();
-    assert!(resolve_from_dir(&dir).unwrap_err().contains("not found"));
+    assert!(scripts_in(&dir).unwrap_err().contains("not found"));
 }
 
 // The project root of every script the stub runs is the directory it was

@@ -39,6 +39,8 @@ http              = ["http-api", "dep:ureq"]
 regex             = ["dep:regex"]
 datetime          = ["dep:chrono"]
 json              = ["dep:serde", "dep:serde_json"]
+# xur-stub.toml, which the stub and `xur stub launch` read.
+stub-config       = ["dep:serde", "serde/derive", "dep:toml"]
 re-image          = ["dep:pewter"]
 re-proc           = ["dep:procodile"]
 re-asm            = ["dep:iced-x86"]
@@ -104,6 +106,7 @@ comfy-table = { workspace = true, optional = true }
 pico-args = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
 strum = { workspace = true, features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"], optional = true }
 
 # libc is only used in cfg(unix) code; windows-sys backs the cfg(windows) memory
 # primitives in mem.rs (VirtualAlloc/VirtualProtect/VirtualFree).

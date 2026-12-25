@@ -671,6 +671,46 @@ default, unlike `xur`'s. Each JIT decision — a function compiled, or left to t
 interpreter and why — is then written to the stub log (`/tmp/xur-stub.log`),
 the stub's equivalent of `xur run --jit-events`.
 
+### Which script runs in which game: `xur-stub.toml`
+
+A config lists your games once, so a launcher's options never name a script. Put
+it at `~/.config/xur/xur-stub.toml` (on Windows `%APPDATA%\xur\xur-stub.toml`):
+
+```toml
+[game.SlayTheSpire2]              # the executable's file name
+script = "~/mods/sts2/main.xur"   # a file, or a directory of scripts
+
+[game."Risk of Rain 2"]           # a name with spaces is quoted
+script = "~/mods/ror2/main.xur"
+proxy_dll = "winhttp"             # Windows games: see below
+enabled = false                   # keep the entry, run nothing
+
+[stub]                            # optional: a stub that isn't the installed one
+linux = "~/src/xur/target/release/libxur_stub.so"
+windows = "~/src/xur/target/x86_64-pc-windows-gnu/release/xur_stub.dll"
+```
+
+| Key | Meaning |
+|---|---|
+| `[game.NAME]` | The program with this file name. Case doesn't matter, and `.exe`, `.x86_64` and `.x86` can be left out. |
+| `script` | What to run. `~` is your home directory; a relative path starts at the config's own folder. |
+| `enabled` | `false` turns the game off: nothing runs in it. `true` when left out. |
+| `proxy_dll` | For a Windows game under Proton: the library `xur stub launch` makes a proxy of in the game's folder, to load the stub. Left out, it installs nothing. |
+| `[stub]` `linux`, `windows` | The stub libraries `xur stub launch` uses. |
+
+A game's folder can have an `xur-stub.toml` of its own, beside the executable.
+The first of these that names the game decides:
+
+1. `XUR_STUB_PATH`
+2. `xur-stub.toml` in the game's folder
+3. your central `xur-stub.toml`, or the file `XUR_STUB_CONFIG` names in its place
+4. a `xur-script` file (holding a script's path) or a `xur/` directory in the game's folder
+
+If nothing runs, look in `/tmp/xur-stub.log`: a program without an entry leaves a
+line with its name (`Megabonk.x86_64: no entry in ...`), and a mistake in the
+config is shown with its line. [`xur-stub/example/xur-stub.toml`](xur-stub/example/xur-stub.toml)
+is a config to start from.
+
 ### Attach-time injection: `xur stub inject`
 
 The same stub can be injected into an **already-running** process instead of

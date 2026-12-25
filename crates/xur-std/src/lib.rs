@@ -98,6 +98,8 @@ pub mod reflect;
 mod regex;
 mod sort;
 mod str;
+#[cfg(feature = "stub-config")]
+pub mod stub_config;
 pub mod stub_install;
 mod sync;
 #[cfg(feature = "thread")]

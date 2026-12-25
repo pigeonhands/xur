@@ -8,6 +8,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
+use xur_std::stub_config::names;
 use xur_std::stub_install::{DEFAULT_SKIPPED_PROGRAMS, SKIPPED_PROGRAMS_VARIABLE};
 
 /// Whether the stub is to do nothing in this process: its program is on the
@@ -22,28 +23,9 @@ pub(crate) fn is_skipped() -> bool {
 }
 
 /// Whether the comma-separated `list` names the file `program`. Case and an
-/// `.exe` at the end don't matter, on either side.
+/// executable's extension don't matter, on either side.
 fn lists(list: &str, program: &Path) -> bool {
-    let Some(file_name) = program.file_name().and_then(OsStr::to_str) else {
-        return false;
-    };
-    let program = without_exe(file_name);
-    list.split(',')
-        .map(|name| without_exe(name.trim()))
-        .any(|name| !name.is_empty() && name.eq_ignore_ascii_case(program))
-}
-
-fn without_exe(file_name: &str) -> &str {
-    match file_name.len().checked_sub(".exe".len()) {
-        Some(end)
-            if file_name
-                .get(end..)
-                .is_some_and(|extension| extension.eq_ignore_ascii_case(".exe")) =>
-        {
-            &file_name[..end]
-        }
-        _ => file_name,
-    }
+    list.split(',').any(|name| names(name.trim(), program))
 }
 
 #[cfg(test)]

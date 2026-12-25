@@ -1,0 +1,26 @@
+# Which script the stub runs in which game. Copy this to
+# ~/.config/xur/xur-stub.toml (%APPDATA%\xur\xur-stub.toml on Windows), or into
+# a game's own folder, and make the paths lead to your scripts: a path is
+# absolute, starts at home (~/mods/sts2), or starts at this file's folder.
+
+# The name is that of the game's executable. Case doesn't matter, and an
+# ending .exe or .x86_64 can be left out.
+[game.SlayTheSpire2]
+script = "sts2/main.xur"
+
+[game.Megabonk]
+script = "megabonk/main.xur"
+# Keeps the entry and runs nothing.
+enabled = false
+
+# A Windows game, run by Proton.
+[game."Risk of Rain 2"]
+script = "ror2/main.xur"
+# `xur stub launch` makes a winhttp.dll that loads the stub and puts it in the
+# game's folder. Without this line it changes nothing there.
+proxy_dll = "winhttp"
+
+# The stub libraries to use, where they aren't the installed ones.
+[stub]
+# linux = "~/src/xur/target/release/libxur_stub.so"
+# windows = "~/src/xur/target/x86_64-pc-windows-gnu/release/xur_stub.dll"
