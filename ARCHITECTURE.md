@@ -269,6 +269,11 @@ nothing reads are deleted, which is why the listing above has gaps in its
 register numbers. The copy in front of an `as` coercion stays, because it
 marks where the cast happens. `xur debug bytecode` shows the folded code.
 
+`extract_loops` cuts the loops around a block out of a function and makes
+each a function of its own. Its captures are the variables the loop uses, and
+it returns which of the loop's exits it left by. That is how a loop is
+compiled while it is running (see below).
+
 The registers hold dynamically typed values, but the shape of the code (a
 CFG of blocks over virtual registers) is Cranelift's, so a JIT can compile
 the same bytecode the interpreter runs. `xur-jit` does: it compiles a

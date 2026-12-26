@@ -14,7 +14,8 @@
 //! if it is run. Two optimisations follow, in this order: [`fold_copies`]
 //! removes the copies lowering leaves behind, and [`hoist_constants`] loads the
 //! numbers a loop uses once, before it. [`display_function`] prints a function
-//! as text.
+//! as text. [`extract_loops`] makes functions of the loops around a block, for
+//! a VM that compiles a loop while it runs.
 //!
 //! # Lowering a function
 //!
@@ -54,15 +55,18 @@
 //! ```
 
 mod display;
+mod extract_loop;
 mod fold;
 mod hoist;
 pub mod ir;
 mod liveness;
 mod lower;
+mod renumber;
 mod signature;
 mod types;
 
 pub use display::display_function;
+pub use extract_loop::{ExtractedLoop, LoopInput, extract_loops};
 pub use fold::fold_copies;
 pub use hoist::hoist_constants;
 pub use ir::{

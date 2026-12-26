@@ -77,7 +77,7 @@ fn blocks_in_loops(function: &Function) -> Vec<bool> {
 
 /// How many places write each register. The caller writes the captures and
 /// parameters.
-fn write_counts(function: &Function) -> Vec<u32> {
+pub(crate) fn write_counts(function: &Function) -> Vec<u32> {
     let mut writes = vec![0; function.registers as usize];
     let passed = (0..function.captures + function.params).map(Reg);
     let written = function.blocks.iter().flat_map(|block| {
@@ -90,7 +90,7 @@ fn write_counts(function: &Function) -> Vec<u32> {
     writes
 }
 
-fn is_number(constant: &Constant) -> bool {
+pub(crate) fn is_number(constant: &Constant) -> bool {
     match constant {
         Constant::Int(_) | Constant::UInt(_) | Constant::Float(_) => true,
         Constant::Unit | Constant::Bool(_) | Constant::Str(_) | Constant::Bytes(_) => false,
