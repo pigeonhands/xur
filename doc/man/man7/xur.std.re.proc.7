@@ -157,6 +157,28 @@ or
 .B All
 access.
 .TP
+.B pointer(address: u64) -> ptr
+A pointer to
+.I address
+in the target.
+Give it a type, as in
+.BR "handle.pointer(address) as *Player" ,
+and
+.BR p.field ,
+.B p.field = value
+and
+.B *p
+read and write the target's memory, each a request to the OS.
+A pointer read from there points into the target too.
+Raises where
+.B read()
+and
+.B write()
+would return
+.BR Err .
+See
+.BR xur.std.ptr (7).
+.TP
 .B read_pointer(address: u64, width: usize) -> Result<u64, str>
 Read a pointer of
 .I width

@@ -417,8 +417,48 @@ fn re_proc_examples_run() {
             "example/re/proc/read.xur",
             include_str!("../../../../example/re/proc/read.xur"),
         ),
+        (
+            "example/re/proc/typed_pointers.xur",
+            include_str!("../../../../example/re/proc/typed_pointers.xur"),
+        ),
     ] {
         assert!(run_files(&[(file, source)]).is_ok(), "{file} failed");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_module_is_read_through_a_pointer_to_its_base() {
+    let src = r#"
+        use std::re::proc;
+        #[repr(C)]
+        struct ElfHeader { #[field(size = 16)] ident: bytes, kind: u16, machine: u16 }
+        fn main() {
+            let handle = proc::open_current().unwrap();
+            let base = handle.modules().unwrap()[0].base;
+            let elf = handle.pointer(base) as *ElfHeader;
+            let raw = handle.read(base, 20).unwrap();
+            std::assert::is_eq(elf.ident, raw.slice(0, 16).unwrap());
+            std::assert::is_eq(elf.machine, raw.read_u16_le(18));
+        }"#;
+    assert_eq!(run(src), Ok(String::new()));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_pointer_into_a_process_raises_where_nothing_is() {
+    for (access, body) in [("read", "p.a;"), ("readwrite", "p.a = 1;"), ("read", "*p;")] {
+        let src = format!(
+            "use std::re::proc;
+             struct S {{ a: u32 }}
+             fn main() {{
+                 let handle = proc::open(proc::current_pid(), \"{access}\").unwrap();
+                 let p = handle.pointer(16) as *S;
+                 {body}
+             }}"
+        );
+        let error = run(&src).unwrap_err();
+        assert!(error.contains("0x10"), "{body}: {error}");
     }
 }
 

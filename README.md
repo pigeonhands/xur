@@ -358,6 +358,18 @@ through a `*u32`. Moving a pointer (`p + 4`, `p.offset(4)`) counts bytes and
 keeps its type. A null pointer raises; for any other address, that the memory
 is there is up to the program.
 
+A pointer from a process handle works the same way, in that process:
+
+```rust
+let game = std::re::proc::open(pid, "readwrite")?;
+let player = game.pointer(address) as *Player;
+player.health = 100;               // written into the game
+io::println("{}", player.weapon.ammo);   // `weapon: *Weapon` is followed there
+```
+
+There an address with nothing at it raises. Functions that work on this
+process's memory, such as `mem::write_bytes`, refuse such a pointer.
+
 ### Threads, channels and sockets
 
 ```rust
@@ -502,6 +514,7 @@ There are complete programs in [`example/`](example):
 | Example | Shows |
 | ------- | ----- |
 | [`re/proc/read.xur`](example/re/proc/read.xur) | reading a process's memory by address |
+| [`re/proc/typed_pointers.xur`](example/re/proc/typed_pointers.xur) | structs in another process, read and written through `*T` |
 | [`re/proc/modules.xur`](example/re/proc/modules.xur) | listing a process's loaded modules |
 | [`re/proc/regions.xur`](example/re/proc/regions.xur) | walking mapped memory regions and protection flags |
 | [`re/proc/inject.xur`](example/re/proc/inject.xur) | loading a shared library into another process |

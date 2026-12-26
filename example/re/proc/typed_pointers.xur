@@ -1,0 +1,81 @@
+// Structs in a process's memory, read and written field by field.
+//
+//     xur run example/re/proc/typed_pointers.xur
+//
+// `handle.pointer(address)` is a pointer into the process the handle is for.
+// It works as any other pointer does, but `player.health` is fetched from that
+// process and `player.health = 1` is written into it.
+
+use std::assert;
+use std::io;
+use std::mem;
+use std::ptr;
+use std::re::proc;
+
+struct Weapon { ammo: u32 }
+
+struct Position { x: f32, y: f32 }
+
+struct Player {
+    health: u32
+    position: Position
+    #[field(offset = 16)] weapon: *Weapon
+    next: *Player
+}
+
+fn total_health(first: *Player) -> u32 {
+    let total: u32 = 0;
+    let player = first;
+    while !player.is_null() {
+        total += player.health;
+        player = player.next;
+    }
+    total
+}
+
+fn main() -> Result<()> {
+    // This process stands in for a game. `proc::open(pid, "readwrite")` gives
+    // the same kind of handle for another one.
+    let page = mem::alloc_page(4096);
+    let local = page as *Player;
+    local.health = 100;
+    local.weapon = page.offset(0x100);
+    local.weapon.ammo = 30;
+    local.next = page.offset(0x200);
+    local.next.health = 50;
+
+    let game = proc::open_current()?;
+    let player = game.pointer(page.to_int()) as *Player;
+
+    // A pointer found in the game's memory points into it too.
+    assert::is_eq(player.weapon.ammo, 30);
+    assert::is_eq(total_health(player), 150);
+
+    // Writing changes only the bytes of that field.
+    player.weapon.ammo = 99;
+    player.position.x = 1.5;
+    assert::is_eq(local.weapon.ammo, 99);
+    assert::is_eq(local.position.x, 1.5);
+
+    // `*player` fetches the whole struct at once, which is faster than its
+    // fields one by one.
+    let snapshot = *player;
+    local.health = 7;
+    assert::is_eq(snapshot.health, 100);
+    assert::is_eq(player.health, 7);
+
+    // The two pointers have one address, but into different memory as far as
+    // xur knows, so they aren't equal and neither is stored in the other's
+    // structs. Null is the same everywhere.
+    assert::is_eq(player.to_int(), local.to_int());
+    assert::is_false(player == local);
+    player.next = ptr::null();
+    assert::is_eq(total_health(player), 7);
+
+    // An address with nothing at it is an error here, not a crash.
+    assert::is_true(game.read(16, 4).is_err());
+
+    io::println("health {}, ammo {}", player.health, player.weapon.ammo);
+    mem::free_page(page, 4096);
+    Ok(())
+}

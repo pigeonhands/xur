@@ -11,9 +11,13 @@
 //! let bytes = handle.read(module.base, 16).unwrap();
 //! ```
 //!
+//! `handle.pointer(address)` is a pointer into the process, whose fields are
+//! read and written there: `(handle.pointer(address) as *Player).health`.
+//!
 //! Addresses are plain integers. `Process` and the handle are opaque OS
 //! objects; everything else (modules, regions) arrives as records.
 
+use std::ops::Deref;
 use std::sync::Arc;
 
 use facet::{Facet, Peek};
@@ -21,7 +25,8 @@ use procodile::{Access, Address, LoadMethod, Module, Process, ProcessHandle, Pro
 use xur_runtime::convert::{ConvertCx, reflect_error, to_value};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{
-    Record, Registry, RunResult, RuntimeError, TypeDesc, Value, XurBytes, XurStr, lock,
+    ForeignPtr, Memory, Record, Registry, RunResult, RuntimeError, TypeDesc, Value, XurBytes,
+    XurStr, lock,
 };
 use xur_span::Symbol;
 
@@ -37,7 +42,39 @@ struct Proc(Arc<Process>);
 /// An open handle to a process's memory, likewise shared.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-struct Handle(Arc<ProcessHandle>);
+struct Handle(Arc<ProcessMemory>);
+
+/// A process's memory, as pointers into it see it.
+struct ProcessMemory(ProcessHandle);
+
+impl Deref for ProcessMemory {
+    type Target = ProcessHandle;
+
+    fn deref(&self) -> &ProcessHandle {
+        &self.0
+    }
+}
+
+impl Memory for ProcessMemory {
+    fn read(&self, address: u64, into: &mut [u8]) -> RunResult<()> {
+        self.0
+            .read_exact(local_address(address)?, into)
+            .map_err(|error| RuntimeError::new(error_text(error)))
+    }
+
+    fn write(&self, address: u64, bytes: &[u8]) -> RunResult<()> {
+        self.0
+            .write_all(local_address(address)?, bytes)
+            .map_err(|error| RuntimeError::new(error_text(error)))
+    }
+}
+
+/// `address` as the OS takes it, which is as wide as an address here.
+fn local_address(address: u64) -> RunResult<Address> {
+    usize::try_from(address)
+        .map(Address::new)
+        .map_err(|_| RuntimeError::new(format!("{address:#x} is not an address on this platform")))
+}
 
 const ACCESS_READ: i64 = 0;
 const ACCESS_READ_WRITE: i64 = 1;
@@ -104,7 +141,7 @@ fn wrap_proc(process: Process) -> Proc {
 }
 
 fn wrap_handle(handle: ProcessHandle) -> Handle {
-    Handle(Arc::new(handle))
+    Handle(Arc::new(ProcessMemory(handle)))
 }
 
 fn addr(value: u64) -> Address {
@@ -225,6 +262,10 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
+        // A pointer into the process: its fields are read and written there.
+        .named_method("pointer", &["address"], |h: &Handle, address: u64| {
+            ForeignPtr::new(address, h.0.clone())
+        })
         .named_method(
             "read_pointer",
             &["address", "width"],

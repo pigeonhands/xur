@@ -46,6 +46,18 @@ Fields are where the struct's layout has them (see
 Following a null pointer, or one that doesn't say what it points at, is a
 runtime error. For any other address the program vouches that the memory
 is there: if it isn't, the process crashes.
+.SS Pointers into other processes
+.B handle.pointer(address)
+from
+.BR xur.std.re.proc (7)
+is a pointer into that process, used as above. Following it to an address
+with nothing there is a runtime error. What works on this process's memory,
+such as
+.B mem::write_bytes
+or a native function, refuses it, and a struct's pointer field holds only
+null and pointers into the memory the struct is in. Two pointers into
+different memory are never equal, unless both are null; each handle opened
+counts as different memory.
 .SH FUNCTIONS
 .TP
 .B ptr::null() -> ptr
@@ -92,4 +104,5 @@ fn main() {
 .fi
 .SH SEE ALSO
 .BR xur.std (7),
-.BR xur.std.mem (7)
+.BR xur.std.mem (7),
+.BR xur.std.re.proc (7)
