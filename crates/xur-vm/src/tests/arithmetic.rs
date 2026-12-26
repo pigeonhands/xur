@@ -52,6 +52,29 @@ fn float_arithmetic_preserves_width() {
 }
 
 #[test]
+fn f64_arithmetic_follows_ieee() {
+    let src = r#"
+        use std::io;
+        fn main() {
+            let x = 1.5;
+            io::println("{} {} {} {} {}", x + 2.0, x - 2.0, x * 2.0, x / 2.0, x % 1.0);
+            // Dividing by zero is an infinity, not an error as for integers.
+            io::println("{}", x / 0.0 > 1000000.0);
+        }
+    "#;
+    assert_eq!(run(src), Ok("3.5 -0.5 3 0.75 0.5\ntrue\n".into()));
+}
+
+#[test]
+fn comparing_a_nan_raises() {
+    let result = run("fn main() { let nan = 0.0 / 0.0; let less = nan < 1.0; }");
+    assert_eq!(
+        result,
+        Err("cannot apply `<` to float and float".to_owned())
+    );
+}
+
+#[test]
 fn repr_enum_equality_is_type_scoped() {
     // A repr-enum variant coerces to its discriminant only against an int, not
     // against a *different* enum that happens to share that discriminant.

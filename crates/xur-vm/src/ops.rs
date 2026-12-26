@@ -118,13 +118,28 @@ impl Interp<'_> {
                 And | Or => {}
             }
         }
+        // Arithmetic on two `f64`s, which needs no coercion either. The other
+        // operators have rules of their own there (comparing a NaN raises).
+        if let (Value::Float(FloatValue::F64(a)), Value::Float(FloatValue::F64(b))) = (lhs, rhs) {
+            // Each returns at once: this is inlined into the dispatch loop.
+            let float = |result| Ok(Value::Float(FloatValue::F64(result)));
+            match op {
+                Add => return float(a + b),
+                Sub => return float(a - b),
+                Mul => return float(a * b),
+                Div => return float(a / b),
+                Rem | BitAnd | BitOr | BitXor | Shl | Shr | Eq | Ne | Lt | Le | Gt | Ge | And
+                | Or => {}
+            }
+        }
         self.binary_slow(op, lhs, rhs)
     }
 
-    /// The uncommon binary cases: equality, repr-coercion, floats, strings,
-    /// lists, bytes, pointers, bools, and the type-mismatch error. Kept out of
-    /// the hot `binary` path (and marked `#[cold]`) so the integer fast path
-    /// stays small enough to inline into the dispatch loop.
+    /// The uncommon binary cases: equality, repr-coercion, float remainders,
+    /// comparisons and `f32`s, strings, lists, bytes, pointers, bools, and the
+    /// type-mismatch error. Kept out of the hot `binary` path (and marked
+    /// `#[cold]`) so the integer and `f64` fast paths stay small enough to
+    /// inline into the dispatch loop.
     #[cold]
     fn binary_slow(&self, op: BinOpKind, lhs: &Value, rhs: &Value) -> RunResult<Value> {
         use BinOpKind::*;
