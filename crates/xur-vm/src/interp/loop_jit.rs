@@ -157,7 +157,7 @@ mod tests {
         let mut call = |rounds| {
             let rounds = Value::Int(IntValue::I64(rounds));
             interp.call_fn(work, &[rounds], Vec::new()).unwrap();
-            interp.jit_cache.is_some()
+            interp.jit_cache.get(work).is_some()
         };
         // The compile thread waits for the compiler while this holds it.
         vm.shared

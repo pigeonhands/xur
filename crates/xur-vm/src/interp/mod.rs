@@ -145,12 +145,12 @@ pub(crate) struct Interp<'s> {
     /// The facts about recently met structs and variants, so a type check or
     /// a `?` takes no lock (see [`crate::ctor_facts`]).
     ctor_facts_cache: RefCell<DefCache<&'s CtorFacts>>,
-    /// One-entry cache of the terminal JIT decision for the most recent `def`
-    /// (mirrors `code_cache`): `Some(c)` runs native, `None` interprets. A
-    /// still-counting function is not cached here. Lets a hot or recursive call
-    /// to the same function skip the `Shared` locks in [`Self::jit_decide`].
+    /// The final JIT decisions for recently called functions: `Some` runs the
+    /// compiled code, `None` interprets. A function still being counted isn't
+    /// here. Like `code_cache`, it holds several, so code that alternates
+    /// callees skips the `Shared` locks in [`Self::jit_decide`] too.
     #[cfg(feature = "jit")]
-    jit_cache: Option<(DefId, Option<Arc<xur_jit::CompiledFn>>)>,
+    jit_cache: DefCache<Option<Arc<xur_jit::CompiledFn>>>,
     /// The call counters of the functions with no `#[jit]` attribute this
     /// interpreter has called, until one gets hot and is compiled (adaptive
     /// JIT). The counters are the VM's, shared by every interpreter of it (a
@@ -305,7 +305,7 @@ impl<'s> Interp<'s> {
             layout_cache: RefCell::new(DefCache::new()),
             ctor_facts_cache: RefCell::new(DefCache::new()),
             #[cfg(feature = "jit")]
-            jit_cache: None,
+            jit_cache: DefCache::new(),
             #[cfg(feature = "jit")]
             jit_counts: std::collections::HashMap::new(),
             #[cfg(feature = "jit")]
@@ -560,7 +560,7 @@ impl<'s> Interp<'s> {
     /// Decides whether to run `def` as compiled code, driving adaptive JIT.
     ///
     /// `Some(compiled)` runs native; `None` interprets. A hot or recursive call
-    /// hits the one-entry `jit_cache`. An un-annotated function is counted and
+    /// hits `jit_cache`. An un-annotated function is counted and
     /// compiled once it crosses the hotness threshold; `#[jit(always|eager)]`
     /// compiles immediately, while `#[jit(never)]` and `XUR_JIT=off` never
     /// auto-compile.
@@ -572,11 +572,9 @@ impl<'s> Interp<'s> {
             return None;
         }
         let call_threshold = self.shared.jit_switches.call_threshold();
-        // 1. One-entry terminal-decision cache: the fast path for tight loops
-        //    and recursion (no shared locks, no counting).
-        if let Some((cached, decision)) = &self.jit_cache
-            && *cached == def
-        {
+        // 1. Decided and called recently: the fast path for tight loops and
+        //    recursion (no shared locks, no counting).
+        if let Some(decision) = self.jit_cache.get(def) {
             return decision.clone();
         }
         // 2. Already counting this function: bump the count, and compile only
@@ -595,18 +593,18 @@ impl<'s> Interp<'s> {
         //    function was compiled as part of another's group) wins; otherwise
         //    the `#[jit]` attribute decides, or adaptive counting begins.
         if let Some(decided) = self.shared.jit_decided(def) {
-            self.jit_cache = Some((def, decided.clone()));
+            self.jit_cache.insert(def, decided.clone());
             return decided;
         }
         match self.shared.jit_level(def) {
             Some(JitLevel::Always | JitLevel::Eager) => {
                 let compiled = self.shared.jit_compiled(def);
-                self.jit_cache = Some((def, compiled.clone()));
+                self.jit_cache.insert(def, compiled.clone());
                 compiled
             }
             Some(JitLevel::Never) => {
                 self.shared.jit_mark_interpret(def);
-                self.jit_cache = Some((def, None));
+                self.jit_cache.insert(def, None);
                 None
             }
             None if self.shared.jit_switches.is_adaptive() => {
@@ -621,7 +619,7 @@ impl<'s> Interp<'s> {
             }
             None => {
                 self.shared.jit_mark_interpret(def);
-                self.jit_cache = Some((def, None));
+                self.jit_cache.insert(def, None);
                 None
             }
         }
@@ -641,7 +639,7 @@ impl<'s> Interp<'s> {
         match self.shared.jit_compiled_when_hot(def) {
             Some(decision) => {
                 self.jit_counts.remove(&def);
-                self.jit_cache = Some((def, decision.clone()));
+                self.jit_cache.insert(def, decision.clone());
                 decision
             }
             None => {
@@ -1008,7 +1006,7 @@ impl<'s> Interp<'s> {
 
     /// Calls the function `def` with the values of the caller's registers
     /// `args`, cloning each straight into the callee's registers. A generic
-    /// callee, a wrong number of arguments or compiled code take `call_fn`.
+    /// callee or a wrong number of arguments take `call_fn`.
     fn call_fn_from_frame(
         &mut self,
         def: DefId,
@@ -1034,8 +1032,8 @@ impl<'s> Interp<'s> {
 
     /// Calls `def` with the caller's register `leading` (if any) followed by
     /// its registers `args`, cloning each straight into the callee's
-    /// registers. A generic callee, a wrong number of arguments or compiled
-    /// code take `call_fn`.
+    /// registers, whether its code is interpreted or compiled. A generic
+    /// callee or a wrong number of arguments take `call_fn`.
     #[inline]
     fn call_fn_with_leading(
         &mut self,
@@ -1052,14 +1050,7 @@ impl<'s> Interp<'s> {
             return self.call_fn(def, &values, Vec::new());
         }
         #[cfg(feature = "jit")]
-        if let Some(compiled) = self.jit_decide(def) {
-            let values: Vec<Value> = registers().map(|reg| caller.get(reg).clone()).collect();
-            let (result, window) = self.run_compiled(&compiled, function, &values);
-            if let Some(window) = window {
-                self.stack.pop(window);
-            }
-            return result;
-        }
+        let compiled = self.jit_decide(def);
         let caller_state = self.enter_function(function, count)?;
         let mut regs = self.stack.push(function.registers as usize);
         // The leading register into the first slot, then the rest as a plain
@@ -1072,6 +1063,12 @@ impl<'s> Interp<'s> {
         for (slot, &reg) in slots.iter_mut().zip(args) {
             *slot = caller.get(reg).clone();
         }
+        #[cfg(feature = "jit")]
+        let (result, window) = match compiled {
+            Some(compiled) => self.run_compiled_in_window(&compiled, function, regs, Vec::new()),
+            None => self.run_in_window(function, regs, Vec::new()),
+        };
+        #[cfg(not(feature = "jit"))]
         let (result, window) = self.run_in_window(function, regs, Vec::new());
         self.leave_function(caller_state);
         self.stack.pop(window);

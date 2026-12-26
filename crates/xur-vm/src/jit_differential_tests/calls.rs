@@ -462,3 +462,34 @@ fn a_function_built_with_an_earlier_group_is_compiled_once() {
     assert_eq!(compiled_times("first"), 1, "{:?}", outcome.events);
     assert_eq!(compiled_times("second"), 1, "{:?}", outcome.events);
 }
+
+differential!(
+    an_interpreted_loop_that_alternates_compiled_callees,
+    ["add", "twice", "Pair::sum", "fail_at"],
+    "4075\n",
+    r#"
+    struct Pair { a: i64, b: i64 }
+    impl Pair {
+        #[jit(always)]
+        fn sum(self) -> i64 { self.a + self.b }
+    }
+    #[jit(always)]
+    fn add(a: i64, b: i64) -> i64 { a + b }
+    #[jit(always)]
+    fn twice(a: i64) -> i64 { a * 2 }
+    #[jit(always)]
+    fn fail_at(n: i64) -> i64 { 1 / (39 - n) }
+    #[jit(never)]
+    fn main() {
+        let pair = Pair { a: 3, b: 4 };
+        let total = 0;
+        let i = 0;
+        while i < 50 {
+            total = total + add(i, 1) + twice(i) + pair.sum();
+            i = i + 1;
+            if i == 50 { std::io::println("{}", total); }
+        }
+        let i = 0;
+        loop { add(i, 1); fail_at(i); i = i + 1; }
+    }"#
+);
