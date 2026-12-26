@@ -39,7 +39,7 @@ use facet::Facet;
 use xur_resolve::{DefId, FloatKind, IntKind, PrimTy, RtType};
 use xur_span::Symbol;
 
-pub use access::{FieldPlace, ProcessMemory};
+pub use access::{FieldPlace, read_scalar_at};
 
 use crate::{
     Context, FloatValue, IntValue, Pointee, Pointer, Record, RunResult, RuntimeError, Value, lock,

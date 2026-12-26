@@ -30,6 +30,7 @@ use crate::ctor_facts::CtorFacts;
 use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, NativeFnId, Res};
+use xur_runtime::layout::Layout;
 use xur_runtime::{
     Closure, Record, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value, ValueIter, lock,
 };
@@ -139,7 +140,7 @@ pub(crate) struct Interp<'s> {
     /// `items`/`program` locks (see `Shared::field_types`).
     field_type_cache: RefCell<DefCache<FieldTypes>>,
     /// How recently pointed-at structs are laid out in memory.
-    struct_memory_cache: RefCell<DefCache<Arc<dyn xur_runtime::StructMemory>>>,
+    layout_cache: RefCell<DefCache<Layout>>,
     /// The facts about recently met structs and variants, so a type check or
     /// a `?` takes no lock (see [`crate::ctor_facts`]).
     ctor_facts_cache: RefCell<DefCache<&'s CtorFacts>>,
@@ -300,7 +301,7 @@ impl<'s> Interp<'s> {
             decorated_cache: DefCache::new(),
             field_cache: RefCell::new(DefCache::new()),
             field_type_cache: RefCell::new(DefCache::new()),
-            struct_memory_cache: RefCell::new(DefCache::new()),
+            layout_cache: RefCell::new(DefCache::new()),
             ctor_facts_cache: RefCell::new(DefCache::new()),
             #[cfg(feature = "jit")]
             jit_cache: None,
@@ -410,22 +411,12 @@ impl<'s> Interp<'s> {
     }
 
     /// The layout of the struct `def`, worked out once.
-    pub(crate) fn struct_memory(
-        &self,
-        def: DefId,
-    ) -> RunResult<Arc<dyn xur_runtime::StructMemory>> {
-        if let Some(layout) = self.struct_memory_cache.borrow().get(def) {
-            return Ok(Arc::clone(layout));
+    pub(crate) fn struct_layout(&self, def: DefId) -> RunResult<Layout> {
+        if let Some(layout) = self.layout_cache.borrow().get(def) {
+            return Ok(layout.clone());
         }
-        let memory = self
-            .shared
-            .registry
-            .host_memory()
-            .ok_or_else(crate::pointers::no_memory)?;
-        let layout = memory.layout(self as &dyn xur_runtime::Context, def)?;
-        self.struct_memory_cache
-            .borrow_mut()
-            .insert(def, Arc::clone(&layout));
+        let layout = Layout::of_struct(self, def)?;
+        self.layout_cache.borrow_mut().insert(def, layout.clone());
         Ok(layout)
     }
 

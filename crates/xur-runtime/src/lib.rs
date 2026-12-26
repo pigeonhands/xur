@@ -53,6 +53,14 @@
 //! [`OneOf`] an argument of one of several types, and [`Opt`], [`Res`] and
 //! [`Raise`] are returns.
 //!
+//! # Memory
+//!
+//! A [`Layout`](layout::Layout) says where a struct's fields are in memory,
+//! from its attributes, and reads and writes them in a buffer or at a
+//! [`Place`]. A program reaches this process's memory through its pointers
+//! only if its host calls [`Registry::allow_memory_access`], as `std::mem`
+//! does.
+//!
 //! # Errors
 //!
 //! A native function fails with a [`RuntimeError`], which unwinds the
@@ -118,7 +126,6 @@ pub mod convert;
 pub mod doc;
 pub(crate) mod erased;
 mod error;
-pub mod host_memory;
 pub mod layout;
 pub mod marshal;
 pub mod memory;
@@ -131,12 +138,12 @@ mod value;
 pub use attrs::{DisableAutoJit, DisableJit, DynamicTyping, JitLevel};
 pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError, RuntimeErrorKind};
-pub use host_memory::{FieldPlace, HostMemory, StructMemory};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, Nested, OneOf, OneOfVariants, Opt,
     OptionalArg, Raise, RaiseExt, Res, Rest, TypeDesc, XurBytes, XurCallback, XurFn, XurList,
     XurPtr, XurStr, desc,
 };
+pub use memory::Place;
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{
     BuiltinBuilder, Context, ElemHint, ModuleBuilder, NativeFn, RawParam, RawSig, RecordCtor,

@@ -1,7 +1,8 @@
 //! Following pointers: `*p`, `p.field` and `p.field = value`.
 
 use xur_resolve::DefId;
-use xur_runtime::{Pointee, Pointer, RunResult, RuntimeError, Value};
+use xur_runtime::layout::read_scalar_at;
+use xur_runtime::{Place, Pointee, Pointer, RunResult, RuntimeError, Value};
 use xur_span::Symbol;
 
 use crate::interp::Interp;
@@ -9,14 +10,12 @@ use crate::interp::Interp;
 impl Interp<'_> {
     /// `*pointer`: a copy of what it points at.
     pub(crate) fn dereference(&self, pointer: Pointer) -> RunResult<Value> {
+        let place = self.place(pointer)?;
         match pointer.pointee {
-            Pointee::Struct(def) => self.struct_memory(def)?.read(pointer.address),
-            pointee @ (Pointee::Unknown | Pointee::Prim(_) | Pointee::Pointer) => self
-                .shared
-                .registry
-                .host_memory()
-                .ok_or_else(no_memory)?
-                .read_scalar(pointee, pointer.address),
+            Pointee::Struct(def) => self.struct_layout(def)?.read_at(&place),
+            pointee @ (Pointee::Unknown | Pointee::Prim(_) | Pointee::Pointer) => {
+                read_scalar_at(pointee, &place)
+            }
         }
     }
 
@@ -29,8 +28,8 @@ impl Interp<'_> {
     ) -> Option<RunResult<Value>> {
         let (def, index) = self.pointee_field(pointer, field)?;
         Some(
-            self.struct_memory(def)
-                .and_then(|layout| layout.read_field(pointer.address, index)),
+            self.place(pointer)
+                .and_then(|place| self.struct_layout(def)?.read_field_at(&place, index)),
         )
     }
 
@@ -44,8 +43,9 @@ impl Interp<'_> {
     ) -> Option<RunResult<()>> {
         let (def, index) = self.pointee_field(pointer, field)?;
         Some(self.coerce_field(def, index, value).and_then(|value| {
-            self.struct_memory(def)?
-                .write_field(pointer.address, index, &value)
+            let place = self.place(pointer)?;
+            self.struct_layout(def)?
+                .write_field_at(&place, index, &value)
         }))
     }
 
@@ -58,10 +58,18 @@ impl Interp<'_> {
         let index = self.adt_field_index(def, field, usize::MAX)?;
         Some((def, index))
     }
-}
 
-pub(crate) fn no_memory() -> RuntimeError {
-    RuntimeError::new("this program has no access to memory, so it can't follow a pointer")
+    /// Where `pointer` points, if the program may go there.
+    fn place(&self, pointer: Pointer) -> RunResult<Place> {
+        if !self.shared.registry.allows_memory_access() {
+            return Err(RuntimeError::new(
+                "this program has no access to memory, so it can't follow a pointer",
+            ));
+        }
+        // SAFETY: a program that follows a pointer vouches for what is there,
+        // as for every raw read and write, and its host allows it to.
+        Ok(unsafe { Place::here(pointer.address) })
+    }
 }
 
 /// What to add to the error for a field of `value`, if it is a pointer that

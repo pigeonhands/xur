@@ -1062,6 +1062,9 @@ impl xur_jit::FnSource for JitFns<'_> {
     }
 
     fn field_place(&self, adt: u32, field: Symbol) -> Option<xur_jit::FieldPlace> {
+        if !self.0.registry.allows_memory_access() {
+            return None;
+        }
         let adt = DefId::from_u32(adt);
         let index = self
             .0
@@ -1071,16 +1074,20 @@ impl xur_jit::FnSource for JitFns<'_> {
         // Laying a struct out reads its attributes and runs no script code,
         // so it can be done while compiling. A struct that can't be laid out
         // raises when the program gets there.
-        let layout = Interp::new(self.0).struct_memory(adt).ok()?;
-        Some(match layout.place(index)? {
-            xur_runtime::FieldPlace::Scalar { offset, size } => xur_jit::FieldPlace::Scalar {
-                offset: offset.try_into().ok()?,
-                size: size.try_into().ok()?,
-            },
-            xur_runtime::FieldPlace::Struct { offset, def } => xur_jit::FieldPlace::Struct {
-                offset: offset.try_into().ok()?,
-                def: def.as_u32(),
-            },
+        let layout = Interp::new(self.0).struct_layout(adt).ok()?;
+        Some(match layout.field_place(index)? {
+            xur_runtime::layout::FieldPlace::Scalar { offset, size } => {
+                xur_jit::FieldPlace::Scalar {
+                    offset: offset.try_into().ok()?,
+                    size: size.try_into().ok()?,
+                }
+            }
+            xur_runtime::layout::FieldPlace::Struct { offset, def } => {
+                xur_jit::FieldPlace::Struct {
+                    offset: offset.try_into().ok()?,
+                    def: def.as_u32(),
+                }
+            }
         })
     }
 }

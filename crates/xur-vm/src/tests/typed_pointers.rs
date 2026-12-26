@@ -284,3 +284,46 @@ fn a_host_that_gives_no_memory_has_pointers_that_cannot_be_followed() {
         Err("this program has no access to memory, so it can't follow a pointer".into())
     );
 }
+
+/// Runs `body` with `p`, a pointer to an `S`, in a host with no memory
+/// access.
+fn without_memory(body: &str) -> Result<String, String> {
+    const PRELUDE: &str = "pub enum Option<T> { None, Some(T) }\n\
+        pub enum Result<T, E> { Ok(T), Err(E) }\n\
+        pub use Option::{None, Some};\n\
+        pub use Result::{Ok, Err};";
+    let registry = xur_runtime::Registry::new();
+    registry
+        .module("std")
+        .register_attribute::<xur_runtime::JitLevel>("jit", xur_resolve::AttributeKind::Fn);
+    registry
+        .module("host")
+        .named_function("pointer", &[], || xur_runtime::XurPtr(16));
+    let source = format!(
+        "struct Inner {{ b: f32 }}
+         struct S {{ a: u32, inner: Inner }}
+         #[jit(always)]
+         fn follow(p: *S) {{ {body} }}
+         fn main() {{ follow(host::pointer() as *S); }}"
+    );
+    super::run_files_over(registry, Some(PRELUDE), &[("main.xur", &source)])
+}
+
+#[test]
+fn no_way_of_following_a_pointer_gets_past_a_host_that_gives_no_memory() {
+    for body in [
+        "p.a;",
+        "p.a = 1;",
+        "p.inner.b;",
+        "p.inner.b = 1.5;",
+        "p.inner;",
+        "*p;",
+        "*(p as *u32);",
+    ] {
+        assert_eq!(
+            without_memory(body),
+            Err("this program has no access to memory, so it can't follow a pointer".into()),
+            "{body}"
+        );
+    }
+}

@@ -95,7 +95,7 @@ pub(crate) fn register(registry: &Registry) {
 /// reads, writes and scans at arbitrary addresses.
 #[cfg(feature = "mem-native")]
 fn register_native(registry: &Registry) {
-    registry.set_host_memory(std::sync::Arc::new(xur_runtime::layout::ProcessMemory));
+    registry.allow_memory_access();
     registry.module("std::mem").ty::<Error>();
     let mut mem = registry.module("std::mem");
     view::register(&mut mem);

@@ -56,7 +56,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use facet::{Facet, Peek, Shape, StructKind, StructType, Type, UserType};
@@ -69,7 +69,7 @@ use xur_span::Symbol;
 
 use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
-use crate::{BuiltinType, HostMemory, RunResult, RuntimeError, TypeDesc, Value};
+use crate::{BuiltinType, RunResult, RuntimeError, TypeDesc, Value};
 
 pub use builder::{BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, TypeBuilder, XurType};
 pub use context::Context;
@@ -225,6 +225,8 @@ pub struct Registry {
     /// Bumped on every change, so callers that cache lookups (such as the
     /// VM's method cache) can tell their entries may be stale.
     epoch: AtomicU64,
+    /// Whether programs may follow a pointer into this process.
+    memory_access: AtomicBool,
 }
 
 #[derive(Default)]
@@ -248,8 +250,6 @@ struct Inner {
     /// `values`), by the enum's definition, so asking again for an enum
     /// already seen registers nothing.
     enum_builtins: HashMap<DefId, Vec<NativeFnDecl>>,
-    /// How programs follow pointers, if they can.
-    host_memory: Option<Arc<dyn HostMemory>>,
 }
 
 /// What the registry knows about one shape. Both are the first registered,
@@ -334,15 +334,16 @@ impl Registry {
         self.epoch.load(Ordering::Acquire)
     }
 
-    /// Lets programs read and write what their pointers point at, through
-    /// `memory`.
-    pub fn set_host_memory(&self, memory: Arc<dyn HostMemory>) {
-        self.write().host_memory = Some(memory);
+    /// Lets programs read and write this process's memory through their
+    /// pointers: `*p`, `p.field` and `p.field = value`. Without it a program
+    /// can hold a pointer and not follow it.
+    pub fn allow_memory_access(&self) {
+        self.memory_access.store(true, Ordering::Relaxed);
     }
 
-    /// What programs follow their pointers through, if they can.
-    pub fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
-        self.read().host_memory.clone()
+    /// Whether programs may follow a pointer into this process.
+    pub fn allows_memory_access(&self) -> bool {
+        self.memory_access.load(Ordering::Relaxed)
     }
 
     /// The module at `path`, such as `std::io`, created if needed.

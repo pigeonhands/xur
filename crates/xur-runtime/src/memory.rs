@@ -6,9 +6,41 @@
 
 use crate::{RunResult, RuntimeError};
 
+/// Where a value is in memory. Every access copies: nothing keeps the bytes
+/// as they are, or there at all.
+#[derive(Debug, Clone)]
+pub struct Place {
+    address: u64,
+}
+
+impl Place {
+    /// At `address` in this process.
+    ///
+    /// # Safety
+    /// For as long as the place is used, what is read from it can be read,
+    /// and what is written to it can be written and is referred to by nothing
+    /// in Rust. An address that can't be one at all (null, or too high) is
+    /// fine: using it is an error.
+    pub unsafe fn here(address: u64) -> Self {
+        Self { address }
+    }
+
+    /// The `len` bytes at `offset` from here.
+    pub(crate) fn load(&self, offset: usize, len: usize) -> RunResult<Vec<u8>> {
+        // SAFETY: promised to `here`.
+        unsafe { load(self.address, offset, len) }
+    }
+
+    /// Puts `bytes` at `offset` from here.
+    pub(crate) fn store(&self, offset: usize, bytes: &[u8]) -> RunResult<()> {
+        // SAFETY: promised to `here`.
+        unsafe { store(self.address, offset, bytes) }
+    }
+}
+
 /// Where `len` bytes at `offset` from `address` start, if they can be
 /// anywhere.
-fn place(address: u64, offset: usize, len: usize) -> RunResult<usize> {
+fn start_of(address: u64, offset: usize, len: usize) -> RunResult<usize> {
     if address == 0 {
         return Err(RuntimeError::new("this pointer is null"));
     }
@@ -27,7 +59,7 @@ fn place(address: u64, offset: usize, len: usize) -> RunResult<usize> {
 /// # Safety
 /// If that is in memory at all, the bytes can be read.
 pub unsafe fn load(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>> {
-    let start = place(address, offset, len)?;
+    let start = start_of(address, offset, len)?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len)
@@ -46,7 +78,7 @@ pub unsafe fn load(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>
 /// If that is in memory at all, the bytes can be written, and nothing in Rust
 /// holds a reference to them.
 pub unsafe fn store(address: u64, offset: usize, bytes: &[u8]) -> RunResult<()> {
-    let start = place(address, offset, bytes.len())?;
+    let start = start_of(address, offset, bytes.len())?;
     // SAFETY: the caller vouches that these bytes are writable; `bytes` is a buffer of ours, which nothing else points at.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), start as *mut u8, bytes.len());
