@@ -118,6 +118,11 @@ fn try_recognize(function: &Function, iter: Reg, item: Reg) -> Option<Recognized
         }
     }
     let (r_bi, r_ii, start, end, inclusive) = range?;
+    // The counter is set where the range is made. A range made elsewhere (one
+    // kept in a variable) can be gone over again without being made again.
+    if r_bi != is_bi || r_ii > is_ii {
+        return None;
+    }
 
     // Soundness: `iter` may be mentioned only by its `IterStart` (and its
     // `Next`, below); `iterable` only by that `IterStart` and its `Range`.

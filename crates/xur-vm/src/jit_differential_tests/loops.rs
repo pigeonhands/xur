@@ -214,3 +214,19 @@ differential!(
     }
     fn main() { std::io::println("{}", f(2)); }"#
 );
+
+differential!(
+    a_range_kept_in_a_variable_is_gone_over_from_its_start_each_time,
+    ["f"],
+    "12\n",
+    r#"
+    #[jit(always)]
+    fn f(n: i64) -> i64 {
+        let r = 0..3;
+        let rounds = 0;
+        let k = 0;
+        while k < n { for i in r { rounds = rounds + 1; } k = k + 1; }
+        rounds
+    }
+    fn main() { std::io::println("{}", f(4)); }"#
+);
