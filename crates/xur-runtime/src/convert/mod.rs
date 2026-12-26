@@ -20,6 +20,7 @@ mod from_value;
 mod pointer;
 mod to_value;
 
+use std::any::Any;
 use std::sync::Arc;
 
 use facet::{Facet, Partial, Peek, ScalarType, Shape};
@@ -27,7 +28,7 @@ use xur_resolve::{DefId, NativeTypeId};
 use xur_span::Span;
 
 use crate::value::{NativeObject, Record};
-use crate::{LangItems, Registry, RunResult, RuntimeError, RuntimeErrorKind, Value};
+use crate::{IntValue, LangItems, Registry, RunResult, RuntimeError, RuntimeErrorKind, Value};
 
 pub(crate) use from_value::{Builder, build};
 use from_value::{Direct, convert_scalar};
@@ -124,10 +125,23 @@ pub fn to_value<T: Facet<'static>>(cx: &dyn ConvertCx, value: &T) -> RunResult<V
 
 /// Converts a Rust value to a Xur value, moving it into a native object if
 /// it is of a registered type.
+///
+/// An `i64` or a `bool`, which most native functions that return a number or
+/// an answer return, is that Xur value whatever the registry holds: a
+/// [`converter`](Registry::converter) for one of them is not asked.
 pub fn into_value<T: Facet<'static> + Send + 'static>(
     cx: &dyn ConvertCx,
     value: T,
 ) -> RunResult<Value> {
+    // Which `T` this is is known when it is compiled, so this costs nothing
+    // for any other type.
+    let any: &dyn Any = &value;
+    if let Some(int) = any.downcast_ref::<i64>() {
+        return Ok(Value::Int(IntValue::I64(*int)));
+    }
+    if let Some(on) = any.downcast_ref::<bool>() {
+        return Ok(Value::Bool(*on));
+    }
     let entry = cx.registry().shape_entry(T::SHAPE);
     match entry.native {
         Some(ty) if is_enum_shape(T::SHAPE) => {
@@ -449,6 +463,18 @@ pub use Option::None;
         });
         let label = Label { text: "hi".into() };
         assert_eq!(to_value(&cx, &label), Ok(Value::str("HI")));
+    }
+
+    #[test]
+    fn an_i64_and_a_bool_are_the_same_moved_or_borrowed() {
+        let cx = cx();
+        for int in [i64::MIN, -1, 0, i64::MAX] {
+            assert_eq!(into_value(&cx, int), to_value(&cx, &int));
+            assert_eq!(into_value(&cx, int), Ok(Value::Int(IntValue::I64(int))));
+        }
+        for on in [true, false] {
+            assert_eq!(into_value(&cx, on), to_value(&cx, &on));
+        }
     }
 
     #[test]
