@@ -157,21 +157,11 @@ impl Interp<'_> {
             (Add, Value::Bytes(a), Value::Bytes(b)) => {
                 Some(Value::bytes([lock(a).clone(), lock(b).clone()].concat()))
             }
-            (Add, Value::Ptr(p), Value::Int(n)) => {
-                Some(Value::Ptr(p.at(p.address.wrapping_add(n.to_i128() as u64))))
-            }
-            (Sub, Value::Ptr(p), Value::Int(n)) => {
-                Some(Value::Ptr(p.at(p.address.wrapping_sub(n.to_i128() as u64))))
-            }
-            (Sub, Value::Ptr(a), Value::Ptr(b)) => Some(Value::int(
-                (a.address as i64).wrapping_sub(b.address as i64),
-            )),
-            (BitAnd, Value::Ptr(p), Value::Int(m)) => {
-                Some(Value::Ptr(p.at(p.address & m.to_i128() as u64)))
-            }
-            (BitOr, Value::Ptr(p), Value::Int(m)) => {
-                Some(Value::Ptr(p.at(p.address | m.to_i128() as u64)))
-            }
+            (
+                Add | Sub | BitAnd | BitOr,
+                Value::Ptr(_) | Value::ForeignPtr(_),
+                Value::Int(_) | Value::Ptr(_) | Value::ForeignPtr(_),
+            ) => pointer_binary(op, lhs, rhs),
             (Lt, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_lt())),
             (Le, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_le())),
             (Gt, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_gt())),
@@ -416,12 +406,36 @@ fn shifted(a: IntValue, result: i128) -> Value {
     }
 }
 
+/// `pointer op rhs`: the pointer moved or masked, in its own memory, or the
+/// distance between two pointers into one memory.
+fn pointer_binary(op: BinOpKind, lhs: &Value, rhs: &Value) -> Option<Value> {
+    let pointer = lhs.as_pointer()?;
+    let from = pointer.address;
+    let address = match (op, rhs) {
+        (BinOpKind::Add, Value::Int(n)) => from.wrapping_add(n.to_i128() as u64),
+        (BinOpKind::Sub, Value::Int(n)) => from.wrapping_sub(n.to_i128() as u64),
+        (BinOpKind::BitAnd, Value::Int(mask)) => from & mask.to_i128() as u64,
+        (BinOpKind::BitOr, Value::Int(mask)) => from | mask.to_i128() as u64,
+        (BinOpKind::Sub, other) => {
+            // Which also says whether they are into one memory.
+            compare(lhs, rhs)?;
+            let to = other.as_pointer()?.address;
+            return Some(Value::int((from as i64).wrapping_sub(to as i64)));
+        }
+        _ => return None,
+    };
+    Some(lhs.with_pointer(pointer.at(address)))
+}
+
 fn compare(lhs: &Value, rhs: &Value) -> Option<Ordering> {
     match (lhs, rhs) {
         (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
         (Value::Float(a), Value::Float(b)) => a.as_f64().partial_cmp(&b.as_f64()),
         (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
         (Value::Ptr(a), Value::Ptr(b)) => Some(a.cmp(b)),
+        (Value::ForeignPtr(a), Value::ForeignPtr(b)) if a.is_in(b.memory()) => {
+            Some(a.pointer.cmp(&b.pointer))
+        }
         _ => None,
     }
 }

@@ -59,7 +59,9 @@
 //! from its attributes, and reads and writes them in a buffer or at a
 //! [`Place`]. A program reaches this process's memory through its pointers
 //! only if its host calls [`Registry::allow_memory_access`], as `std::mem`
-//! does.
+//! does. A native function can also give it a pointer into other memory, a
+//! [`ForeignPtr`] into anything that is a [`Memory`]: another process, or a
+//! dump.
 //!
 //! # Errors
 //!
@@ -143,7 +145,7 @@ pub use marshal::{
     OptionalArg, Raise, RaiseExt, Res, Rest, TypeDesc, XurBytes, XurCallback, XurFn, XurList,
     XurPtr, XurStr, desc,
 };
-pub use memory::Place;
+pub use memory::{Memory, Place};
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{
     BuiltinBuilder, Context, ElemHint, ModuleBuilder, NativeFn, RawParam, RawSig, RecordCtor,
@@ -151,8 +153,8 @@ pub use registry::{
 };
 pub use script_thread::{ScriptThread, ThreadValue, UnjoinedErrorReport};
 pub use value::{
-    Adt, BuiltinType, Closure, FloatValue, IntValue, ListData, ListElem, MapKey, NativeObject,
-    Pointee, Pointer, Range, Record, Value, ValueIter, lock, with_pair,
+    Adt, BuiltinType, Closure, FloatValue, ForeignPtr, IntValue, ListData, ListElem, MapKey,
+    NativeObject, Pointee, Pointer, Range, Record, Value, ValueIter, lock, with_pair,
 };
 pub use xur_resolve::LangItems;
 

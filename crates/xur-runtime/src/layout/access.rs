@@ -1,10 +1,10 @@
-//! Structs in the process's memory, read and written a field at a time.
+//! Structs in memory, read and written a field at a time.
 
 use std::sync::Arc;
 
 use xur_resolve::{DefId, PrimTy, RtType};
 
-use super::{Field, FieldKind, Layout, LayoutData};
+use super::{Field, FieldKind, Layout, LayoutData, Target};
 use crate::{Place, Pointee, RunResult, RuntimeError, Value};
 
 /// Where a field is, by its distance in bytes from the start of its struct.
@@ -51,13 +51,18 @@ pub fn read_scalar_at(pointee: Pointee, place: &Place) -> RunResult<Value> {
         offset: 0,
     };
     let native_order = Layout(Arc::new(LayoutData::empty(String::new(), None)));
-    native_order.read_field(&field, &place.load(0, field.kind.size())?, 0)
+    native_order.read_field(
+        &field,
+        &place.load(0, field.kind.size())?,
+        0,
+        place.memory(),
+    )
 }
 
 impl Layout {
     /// A copy of the whole struct at `place`.
     pub fn read_at(&self, place: &Place) -> RunResult<Value> {
-        self.read(&place.load(0, self.0.size)?, 0)
+        self.read_from(&place.load(0, self.0.size)?, 0, place.memory())
     }
 
     /// The field `index` of the struct at `place`, reading no other. Fields
@@ -65,7 +70,7 @@ impl Layout {
     pub fn read_field_at(&self, place: &Place, index: usize) -> RunResult<Value> {
         let field = self.field_at_index(index)?;
         let bytes = place.load(field.offset, field.kind.size())?;
-        self.read_field(field, &bytes, 0)
+        self.read_field(field, &bytes, 0, place.memory())
     }
 
     /// Stores `value`, already of the field's type, in the field `index` of
@@ -74,7 +79,7 @@ impl Layout {
     pub fn write_field_at(&self, place: &Place, index: usize, value: &Value) -> RunResult<()> {
         // Everything is converted before anything is stored.
         let mut parts = Vec::new();
-        self.encode_parts(self.field_at_index(index)?, value, 0, &mut parts)?;
+        self.encode_parts(self.field_at_index(index)?, value, place, 0, &mut parts)?;
         for (offset, bytes) in parts {
             if place.load(offset, bytes.len())? != bytes {
                 place.store(offset, &bytes)?;
@@ -118,13 +123,14 @@ impl Layout {
             .ok_or_else(|| RuntimeError::new(format!("`{}` has no field {index}", self.0.name)))
     }
 
-    /// Adds the bytes `value` has as `field`, with their offsets from the
+    /// Adds the bytes `value` has as `field` of a struct at `place`, with their offsets from the
     /// start of what holds this struct at `base`: a part for each number or
     /// the like in it, and none for the padding between.
     fn encode_parts(
         &self,
         field: &Field,
         value: &Value,
+        place: &Place,
         base: usize,
         parts: &mut Vec<(usize, Vec<u8>)>,
     ) -> RunResult<()> {
@@ -132,11 +138,13 @@ impl Layout {
         match (&field.kind, value) {
             (FieldKind::Struct(inner), Value::Adt(adt)) if inner.0.ctor == Some(adt.ctor) => {
                 for (field, value) in inner.0.fields.iter().zip(&adt.fields) {
-                    inner.encode_parts(field, value, offset, parts)?;
+                    inner.encode_parts(field, value, place, offset, parts)?;
                 }
             }
             _ => {
-                let bytes = self.encode(field, value, |value| format!("a {}", value.kind()))?;
+                let bytes = self.encode(field, value, Target::Place(place), |value| {
+                    format!("a {}", value.kind())
+                })?;
                 parts.push((offset, bytes));
             }
         }

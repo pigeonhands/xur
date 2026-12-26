@@ -42,7 +42,8 @@ use xur_span::Symbol;
 pub use access::{FieldPlace, read_scalar_at};
 
 use crate::{
-    Context, FloatValue, IntValue, Pointee, Pointer, Record, RunResult, RuntimeError, Value, lock,
+    Context, FloatValue, ForeignPtr, IntValue, Memory, Place, Pointee, Pointer, Record, RunResult,
+    RuntimeError, Value, lock,
 };
 
 /// A struct's layout. Layouts never change once built, so they are shared.
@@ -197,6 +198,31 @@ impl FieldKind {
             Self::Pointer(ty) => ty.clone(),
             Self::Struct(_) => RtType::Any,
         }
+    }
+}
+
+/// Where the bytes of a value are going, which decides the pointers that make
+/// sense there.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    /// A buffer, which can go anywhere.
+    Buffer,
+    Place(&'a Place),
+}
+
+impl Target<'_> {
+    /// The address to store for `pointer`, or `None` if it means something
+    /// else there. Null is the same everywhere.
+    fn address_of(self, pointer: &Value) -> Option<u64> {
+        let address = pointer.as_pointer()?.address;
+        let is_there = match (self, pointer) {
+            (Self::Buffer, _) => true,
+            (Self::Place(place), Value::ForeignPtr(foreign)) => {
+                place.memory().is_some_and(|memory| foreign.is_in(memory))
+            }
+            (Self::Place(place), _) => place.memory().is_none(),
+        };
+        (is_there || address == 0).then_some(address)
     }
 }
 
@@ -371,6 +397,17 @@ impl Layout {
     /// The value at `offset` in `data`: a struct if the layout came from
     /// one, or else a record.
     pub fn read(&self, data: &[u8], offset: usize) -> RunResult<Value> {
+        self.read_from(data, offset, None)
+    }
+
+    /// [`read`](Self::read), for `data` copied out of `memory`: a pointer in
+    /// it points into that too.
+    fn read_from(
+        &self,
+        data: &[u8],
+        offset: usize,
+        memory: Option<&Arc<dyn Memory>>,
+    ) -> RunResult<Value> {
         if offset
             .checked_add(self.0.size)
             .is_none_or(|end| end > data.len())
@@ -386,7 +423,7 @@ impl Layout {
             .0
             .fields
             .iter()
-            .map(|field| self.read_field(field, data, offset + field.offset))
+            .map(|field| self.read_field(field, data, offset + field.offset, memory))
             .collect::<RunResult<Vec<_>>>()?;
         Ok(match self.0.ctor {
             Some(ctor) => Value::adt(ctor, values),
@@ -401,7 +438,13 @@ impl Layout {
         })
     }
 
-    fn read_field(&self, field: &Field, data: &[u8], at: usize) -> RunResult<Value> {
+    fn read_field(
+        &self,
+        field: &Field,
+        data: &[u8],
+        at: usize,
+        memory: Option<&Arc<dyn Memory>>,
+    ) -> RunResult<Value> {
         let raw = &data[at..at + field.kind.size()];
         Ok(match &field.kind {
             FieldKind::Int { signed, .. } => {
@@ -412,7 +455,14 @@ impl Layout {
                     RtType::Ptr(pointee) => Pointee::of(pointee),
                     _ => Pointee::Unknown,
                 };
-                Value::Ptr(Pointer::untyped(self.integer(raw)).typed(pointee))
+                let pointer = Pointer::untyped(self.integer(raw)).typed(pointee);
+                match memory {
+                    None => Value::Ptr(pointer),
+                    Some(memory) => {
+                        let start = ForeignPtr::new(0, Arc::clone(memory));
+                        Value::ForeignPtr(start.with_pointer(pointer).into())
+                    }
+                }
             }
             FieldKind::Float { size } => {
                 let mut raw = raw.to_vec();
@@ -426,7 +476,7 @@ impl Layout {
             }
             FieldKind::Bool => Value::Bool(raw[0] != 0),
             FieldKind::Bytes(_) => Value::bytes(raw.to_vec()),
-            FieldKind::Struct(layout) => layout.read(data, at)?,
+            FieldKind::Struct(layout) => layout.read_from(data, at, memory)?,
         })
     }
 
@@ -470,18 +520,22 @@ impl Layout {
                 layout.write(cx, data, at, &field_value)?;
                 continue;
             }
-            let raw = self.encode(field, &field_value, |value| cx.describe_type(value))?;
+            let raw = self.encode(field, &field_value, Target::Buffer, |value| {
+                cx.describe_type(value)
+            })?;
             data[at..at + raw.len()].copy_from_slice(&raw);
         }
         Ok(())
     }
 
-    /// The bytes of `value` as `field`, which is not a struct. `describe`
-    /// names the type of a value that isn't one of the field's.
+    /// The bytes of `value` as `field`, which is not a struct, to go in
+    /// `target`. `describe` names the type of a value that isn't one of the
+    /// field's.
     fn encode(
         &self,
         field: &Field,
         value: &Value,
+        target: Target<'_>,
         describe: impl FnOnce(&Value) -> String,
     ) -> RunResult<Vec<u8>> {
         Ok(match (&field.kind, value) {
@@ -501,8 +555,14 @@ impl Layout {
             }
             (FieldKind::Float { .. }, Value::Float(f)) => self.ordered(&f.as_f64().to_le_bytes()),
             (FieldKind::Bool, &Value::Bool(b)) => vec![b.into()],
-            (FieldKind::Pointer(_), Value::Ptr(pointer)) => {
-                self.ordered(&pointer.address.to_le_bytes())
+            (FieldKind::Pointer(_), Value::Ptr(_) | Value::ForeignPtr(_)) => {
+                let address = target.address_of(value).ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "field `{}` can't hold a pointer into other memory than its own",
+                        field.name
+                    ))
+                })?;
+                self.ordered(&address.to_le_bytes())
             }
             (FieldKind::Bytes(len), Value::Bytes(bytes)) => {
                 let mut bytes = lock(bytes).clone();

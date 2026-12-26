@@ -303,3 +303,56 @@ fn fields_are_accessed_in_place() {
     assert_eq!(accesses("store"), ["load.i32", "store.i32"]);
     assert!(accesses("whole").is_empty());
 }
+
+differential!(
+    a_function_follows_a_pointer_into_any_memory,
+    ["bump", "total"],
+    "3 1.5 true 45\n3 1.5 true 45\n",
+    r#"
+    use std::{io, mem, ptr};
+    struct Position { x: f32, y: f32 }
+    struct Node { size: u32, live: bool, #[field(offset = 8)] at: Position, next: *Node }
+    #[jit(always)]
+    fn bump(node: *Node, size: u32) {
+        node.size = size;
+        node.size = node.size + 1;
+        node.at.x = 1.5;
+        node.live = true;
+    }
+    #[jit(always)]
+    fn total(first: *Node) -> i64 {
+        let sum = 0;
+        let node = first;
+        while !node.is_null() {
+            sum += node.size as i64;
+            node = node.next;
+        }
+        sum
+    }
+    fn show(first: *Node, second: *Node) {
+        first.next = second;
+        second.next = ptr::null();
+        bump(first, 2);
+        bump(second, 41);
+        io::println("{} {} {} {}", first.size, first.at.x, second.live, total(first));
+    }
+    fn main() {
+        let page = mem::alloc_page(4096);
+        show(page, page.offset(0x40));
+        show(other::pointer(0x1000), other::pointer(0x1040));
+        mem::free_page(page, 4096);
+    }
+"#
+);
+
+#[test]
+fn compiled_code_raises_what_other_memory_does() {
+    let src = r#"
+        struct S { a: u32 }
+        #[jit(always)]
+        fn read(p: *S) -> u32 { p.a }
+        fn main() { read(other::pointer(0x1000)); read(other::pointer(0x2000)); }"#;
+    same_compiled_and_interpreted(src, &["read"]);
+    let error = run_files(&[("main.xur", src.to_owned())]).error;
+    assert_eq!(error.unwrap().message, "nothing at 0x2000");
+}

@@ -63,6 +63,7 @@ fn run_files(files: &[(&str, String)]) -> RunOutcome {
 
 fn run_files_here(files: &[(String, String)]) -> RunOutcome {
     let registry = Arc::new(xur_std::registry());
+    crate::test_memory::register(&registry);
     let loader = MemoryFileLoader::new(
         files
             .iter()

@@ -79,6 +79,7 @@ impl Interp<'_> {
             }
             Value::Bytes(bytes) => format!("b\"{}\"", lock(bytes).escape_ascii()),
             Value::Ptr(pointer) => format!("0x{:016x}", pointer.address),
+            Value::ForeignPtr(foreign) => format!("0x{:016x}", foreign.pointer.address),
             Value::Adt(adt) => {
                 let name = self.def_name(adt.ctor);
                 if adt.fields.is_empty() {
@@ -183,6 +184,9 @@ impl Interp<'_> {
             Value::Ptr(pointer) if pointer.pointee != Pointee::Unknown => {
                 format!("`{}`", self.type_of(value))
             }
+            Value::ForeignPtr(foreign) if foreign.pointer.pointee != Pointee::Unknown => {
+                format!("`{}` into other memory", self.type_of(value))
+            }
             other => other.kind().to_owned(),
         }
     }
@@ -211,6 +215,9 @@ impl Interp<'_> {
             Value::Str(_) => RtType::Prim(PrimTy::Str),
             Value::Bytes(_) => RtType::Prim(PrimTy::Bytes),
             Value::Ptr(pointer) => RtType::Ptr(Box::new(self.pointee_type(pointer.pointee))),
+            Value::ForeignPtr(foreign) => {
+                RtType::Ptr(Box::new(self.pointee_type(foreign.pointer.pointee)))
+            }
             Value::List(list) => RtType::List(Box::new(match self.list_elem(list) {
                 xur_runtime::ListElem::Typed(elem) => (*elem).clone(),
                 xur_runtime::ListElem::Unset | xur_runtime::ListElem::Untyped => RtType::Any,

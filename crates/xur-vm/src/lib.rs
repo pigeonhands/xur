@@ -82,6 +82,8 @@ mod records;
 mod reflect;
 mod repr;
 mod struct_layouts;
+#[cfg(test)]
+mod test_memory;
 mod thread_errors;
 mod types;
 mod world;

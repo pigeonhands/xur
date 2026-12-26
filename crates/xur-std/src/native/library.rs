@@ -6,7 +6,9 @@ use facet::Facet;
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::marshal::FromValue;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{OptionalArg, Res, RunResult, RuntimeError, TypeDesc, Value, XurPtr, XurStr};
+use xur_runtime::{
+    ForeignPtr, OptionalArg, Res, RunResult, RuntimeError, TypeDesc, Value, XurPtr, XurStr,
+};
 
 use super::{Lib, ffi};
 
@@ -21,6 +23,7 @@ impl FromValue for Address {
         let address = match value {
             Value::Ptr(address) => usize::try_from(address.address).ok(),
             Value::Int(address) => address.to_usize(),
+            Value::ForeignPtr(_) => return Err(ForeignPtr::not_here()),
             _ => return Err(RuntimeError::new("expected an address (an int or a ptr)")),
         };
         address

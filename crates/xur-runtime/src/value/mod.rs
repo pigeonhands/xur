@@ -8,6 +8,7 @@
 //! are behind a [`Mutex`].
 
 mod equality;
+mod foreign_ptr;
 mod map_key;
 mod native;
 mod number;
@@ -23,6 +24,7 @@ use dashmap::DashMap;
 
 use xur_resolve::{DefId, NativeFnId, RtType};
 
+pub use foreign_ptr::ForeignPtr;
 pub use map_key::MapKey;
 pub use native::{NativeEnum, NativeObject, Record};
 pub use number::{FloatValue, IntValue};
@@ -75,6 +77,10 @@ pub enum Value {
     Bytes(Arc<Mutex<Vec<u8>>>),
     /// A raw pointer, for memory-level operations.
     Ptr(Pointer),
+    /// A pointer into other memory, such as another process's. Scripts use it
+    /// as they do any pointer. It is a variant of its own so that code working
+    /// with this process's memory can't take it for an address there.
+    ForeignPtr(Arc<ForeignPtr>),
     /// An instance of a struct or enum variant defined in Xur.
     Adt(Arc<Adt>),
     /// A value of a registered Rust type, held as the Rust value itself.
@@ -326,6 +332,24 @@ impl Value {
         Self::Ptr(Pointer::untyped(address))
     }
 
+    /// The address and what is there, for a pointer into any memory.
+    pub fn as_pointer(&self) -> Option<Pointer> {
+        match self {
+            Self::Ptr(pointer) => Some(*pointer),
+            Self::ForeignPtr(foreign) => Some(foreign.pointer),
+            _ => None,
+        }
+    }
+
+    /// `pointer`, in the memory this pointer is into: this process's unless
+    /// it is a [`ForeignPtr`].
+    pub fn with_pointer(&self, pointer: Pointer) -> Self {
+        match self {
+            Self::ForeignPtr(foreign) => Self::ForeignPtr(foreign.with_pointer(pointer).into()),
+            _ => Self::Ptr(pointer),
+        }
+    }
+
     /// Convenience: `Value::int(42)` creates `Value::Int(IntValue::I64(42))`.
     pub fn int(v: i64) -> Self {
         Self::Int(IntValue::I64(v))
@@ -468,6 +492,7 @@ impl Value {
             Self::Map(_) => "map",
             Self::Bytes(_) => "bytes",
             Self::Ptr(_) => "pointer",
+            Self::ForeignPtr(_) => "pointer into other memory",
             Self::Adt(_) => "struct or enum",
             Self::Native(_) => "native object",
             Self::NativeEnum(_) => "native enum",
@@ -542,7 +567,7 @@ impl Value {
             Self::List(_) => BuiltinType::List,
             Self::Map(_) => BuiltinType::Map,
             Self::Bytes(_) => BuiltinType::Bytes,
-            Self::Ptr(_) => BuiltinType::Ptr,
+            Self::Ptr(_) | Self::ForeignPtr(_) => BuiltinType::Ptr,
             Self::Range(_) => BuiltinType::Range,
             Self::Record(_) => BuiltinType::Record,
             Self::Adt(_) => BuiltinType::Struct,

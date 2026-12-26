@@ -72,6 +72,11 @@ fn values_equal(left: &Value, right: &Value, in_progress: &mut InProgress) -> bo
         }
         (Bytes(a), Bytes(b)) => with_pair(a, b, |a, b| a == b),
         (Ptr(a), Ptr(b)) => a == b,
+        (ForeignPtr(a), ForeignPtr(b)) => a == b,
+        // Null is nowhere, in any memory.
+        (ForeignPtr(a), Ptr(b)) | (Ptr(b), ForeignPtr(a)) => {
+            a.pointer.address == 0 && b.address == 0
+        }
         (Adt(a), Adt(b)) => {
             Arc::ptr_eq(a, b) || (a.ctor == b.ctor && all_equal(&a.fields, &b.fields, in_progress))
         }
@@ -105,8 +110,8 @@ fn values_equal(left: &Value, right: &Value, in_progress: &mut InProgress) -> bo
         // Values of different kinds.
         (
             Unit | Bool(_) | Int(_) | Float(_) | Str(_) | Tuple(_) | List(_) | Map(_) | Bytes(_)
-            | Ptr(_) | Adt(_) | Native(_) | NativeEnum(_) | Record(_) | Fn(_) | Ctor(_)
-            | NativeFn(_) | Closure(_) | Iterator(_) | Module(_) | Range(_) | Type(_),
+            | Ptr(_) | ForeignPtr(_) | Adt(_) | Native(_) | NativeEnum(_) | Record(_) | Fn(_)
+            | Ctor(_) | NativeFn(_) | Closure(_) | Iterator(_) | Module(_) | Range(_) | Type(_),
             _,
         ) => false,
     }
@@ -177,6 +182,7 @@ fn holds_values(value: &Value) -> bool {
         | Value::Float(_)
         | Value::Str(_)
         | Value::Ptr(_)
+        | Value::ForeignPtr(_)
         | Value::Fn(_)
         | Value::Ctor(_)
         | Value::NativeFn(_)

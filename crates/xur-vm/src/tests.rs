@@ -20,6 +20,7 @@ mod compiled_calls;
 mod cycles;
 mod dispatch_and_frames;
 mod error_kinds;
+mod foreign_pointers;
 mod imports;
 mod int_literals;
 mod jit_heap_values;

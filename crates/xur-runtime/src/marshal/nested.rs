@@ -87,6 +87,7 @@ fn value_shape(cx: &dyn ConvertCx, value: &Value) -> Option<&'static Shape> {
         | Value::Map(_)
         | Value::Bytes(_)
         | Value::Ptr(_)
+        | Value::ForeignPtr(_)
         | Value::Adt(_)
         | Value::Fn(_)
         | Value::Ctor(_)

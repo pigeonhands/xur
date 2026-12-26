@@ -537,13 +537,7 @@ impl Interp<'_> {
                 }
             }
             InstKind::Deref { dst, ptr } => {
-                let Value::Ptr(pointer) = frame.get(*ptr) else {
-                    return Err(RuntimeError::new(format!(
-                        "cannot dereference {}",
-                        frame.get(*ptr).kind()
-                    )));
-                };
-                let value = self.dereference(*pointer)?;
+                let value = self.dereference(frame.get(*ptr))?;
                 frame.set(*dst, value);
             }
             InstKind::Error { message } => return Err(RuntimeError::new(message.clone())),

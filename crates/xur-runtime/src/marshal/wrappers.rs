@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::convert::{ConvertCx, type_error};
-use crate::{RunResult, Value};
+use crate::{ForeignPtr, RunResult, Value};
 
 use super::{FromValue, IntoXurValue, TypeDesc};
 
@@ -106,6 +106,7 @@ impl FromValue for XurPtr {
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Ptr(pointer) => Ok(XurPtr(pointer.address)),
+            Value::ForeignPtr(_) => Err(ForeignPtr::not_here()),
             _ => Err(type_error("expected a pointer")),
         }
     }
@@ -117,6 +118,15 @@ impl IntoXurValue for XurPtr {
     }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(Value::ptr(self.0))
+    }
+}
+
+impl IntoXurValue for ForeignPtr {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::PTR
+    }
+    fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
+        Ok(Value::ForeignPtr(self.into()))
     }
 }
 

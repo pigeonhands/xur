@@ -260,7 +260,9 @@ impl Interp<'_> {
                 .adt_field_index(adt.ctor, field, adt.fields.len())
                 .map(|index| adt.fields[index].clone())
                 .ok_or_else(missing),
-            Value::Ptr(pointer) => self.pointer_field(*pointer, field).ok_or_else(missing)?,
+            Value::Ptr(_) | Value::ForeignPtr(_) => {
+                self.pointer_field(base, field).ok_or_else(missing)?
+            }
             _ => Err(missing()),
         }
     }
@@ -316,8 +318,8 @@ impl Interp<'_> {
         };
         let adt = match base {
             Value::Adt(adt) => adt,
-            Value::Ptr(pointer) => {
-                self.set_pointer_field(*pointer, field, value)
+            Value::Ptr(_) | Value::ForeignPtr(_) => {
+                self.set_pointer_field(base, field, value)
                     .ok_or_else(missing)??;
                 return Ok(base.clone());
             }

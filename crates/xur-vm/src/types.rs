@@ -236,7 +236,8 @@ impl Interp<'_> {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(p), v) => Self::prim_matches(*p, v),
-            (RtType::Unit, Value::Unit) | (RtType::Ptr(_), Value::Ptr(_)) => true,
+            (RtType::Unit, Value::Unit)
+            | (RtType::Ptr(_), Value::Ptr(_) | Value::ForeignPtr(_)) => true,
             (RtType::List(want), Value::List(list)) => self.list_has_type(list, want),
             (RtType::Tuple(tys), Value::Tuple(items)) => {
                 tys.len() == items.len()
@@ -385,7 +386,7 @@ impl Interp<'_> {
         };
         // Pointers share a list whatever each points at.
         if let RtType::Ptr(_) = ty
-            && items.iter().all(|item| matches!(item, Value::Ptr(_)))
+            && items.iter().all(|item| item.as_pointer().is_some())
         {
             let alike = items.iter().all(|item| self.type_of(item) == ty);
             return ListElem::Typed(Arc::new(if alike {
@@ -491,11 +492,11 @@ fn convert_number(value: &Value, ty: &RtType) -> Option<Value> {
 /// Any pointer can become a pointer to anything: the program vouches for
 /// what is there.
 fn retype_pointer(value: &Value, ty: &RtType) -> Option<Value> {
-    let (Value::Ptr(pointer), RtType::Ptr(pointee)) = (value, ty) else {
+    let (Some(pointer), RtType::Ptr(pointee)) = (value.as_pointer(), ty) else {
         return None;
     };
     let typed = pointer.typed(Pointee::of(pointee));
-    (typed.pointee != pointer.pointee).then_some(Value::Ptr(typed))
+    (typed.pointee != pointer.pointee).then(|| value.with_pointer(typed))
 }
 
 /// Whether a list whose elements are `have` passes where `[want]` is

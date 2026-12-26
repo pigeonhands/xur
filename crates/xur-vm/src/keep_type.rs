@@ -57,10 +57,10 @@ impl Interp<'_> {
         }
         // A pointer still points at what it did, and one to something unknown
         // takes the type of the first that says.
-        if let (Value::Ptr(held), Value::Ptr(pointer)) = (current, &value) {
+        if let (Some(held), Some(pointer)) = (current.as_pointer(), value.as_pointer()) {
             let typed = pointer.typed(held.pointee);
             return if pointer.pointee == Pointee::Unknown || pointer.pointee == typed.pointee {
-                Ok(Value::Ptr(typed))
+                Ok(value.with_pointer(typed))
             } else {
                 Err(self.changes_type_error(current, &value))
             };

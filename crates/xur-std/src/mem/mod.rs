@@ -10,7 +10,7 @@ use xur_runtime::registry::RawSig;
 use xur_runtime::registry::XurType;
 use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, TypeDesc, Value, lock};
 #[cfg(feature = "mem-native")]
-use xur_runtime::{Raise, XurBytes, XurPtr};
+use xur_runtime::{ForeignPtr, Raise, XurBytes, XurPtr};
 
 use crate::reflect::layout::type_arg_layout;
 
@@ -251,6 +251,7 @@ fn protect_page(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
                 v as i32,
             )
         }
+        [Value::ForeignPtr(_), ..] => return Err(ForeignPtr::not_here()),
         _ => {
             return Err(RuntimeError::new(
                 "`protect` takes (ptr, size, mode) where mode is a Protection flag or string",
@@ -458,6 +459,7 @@ fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             let result = pat.find_first(&data).map(|off| Value::int(off as i64));
             Ok(crate::option(cx, result))
         }
+        [Value::ForeignPtr(_), ..] => Err(ForeignPtr::not_here()),
         _ => Err(RuntimeError::new(
             "`scan` takes (ptr, size, pattern) or (bytes, pattern)",
         )),
@@ -494,6 +496,7 @@ fn scan_all(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
                 .collect();
             Ok(Value::list(results))
         }
+        [Value::ForeignPtr(_), ..] => Err(ForeignPtr::not_here()),
         _ => Err(RuntimeError::new(
             "`scan_all` takes (ptr, size, pattern) or (bytes, pattern)",
         )),
