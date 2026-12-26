@@ -244,6 +244,20 @@ impl Interp<'_> {
                 ty,
                 coerce: false,
             } if crate::types::is_exact_number(frame.get(*value), ty) => {}
+            // A variable that has only met literals, such as most loop counters,
+            // is untyped: an `i64` parameter it is passed to gives it a type,
+            // which any literal fits.
+            InstKind::CheckType {
+                value,
+                ty: RtType::Prim(xur_bytecode::PrimTy::Int(xur_bytecode::IntKind::I64)),
+                ..
+            } if let Value::Int(xur_runtime::IntValue::Untyped(int)) = *frame.get(*value) => {
+                frame.set(*value, Value::Int(xur_runtime::IntValue::I64(int)));
+            }
+            InstKind::Index { dst, base, index } => {
+                let value = crate::ops::index(frame.get(*base), frame.get(*index))?;
+                frame.set(*dst, value);
+            }
             // An `f32` variable in a loop rounds what each pass assigns to it.
             InstKind::CheckType {
                 value,
@@ -387,10 +401,6 @@ impl Interp<'_> {
                         self.call_method_with_receiver(full, *method, type_args, span)?
                     }
                 };
-                frame.set(*dst, value);
-            }
-            InstKind::Index { dst, base, index } => {
-                let value = crate::ops::index(frame.get(*base), frame.get(*index))?;
                 frame.set(*dst, value);
             }
             InstKind::SetIndex { base, index, value } => {
@@ -550,6 +560,7 @@ impl Interp<'_> {
             | InstKind::CallStatic { .. }
             | InstKind::Field { .. }
             | InstKind::SetField { .. }
+            | InstKind::Index { .. }
             | InstKind::IsCtor { .. }
             | InstKind::Project { .. } => {
                 unreachable!("hot instruction kinds are handled by `exec`")

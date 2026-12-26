@@ -455,6 +455,9 @@ fn compare(lhs: &Value, rhs: &Value) -> Option<Ordering> {
     }
 }
 
+/// `base[index]`: an element, or for a range a slice. Never inlined: its one
+/// caller is the dispatch loop, which all these cases would crowd.
+#[inline(never)]
 pub(crate) fn index(base: &Value, index: &Value) -> RunResult<Value> {
     match (base, index) {
         (Value::List(items), Value::Int(i)) => {

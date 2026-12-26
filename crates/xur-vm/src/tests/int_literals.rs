@@ -73,3 +73,20 @@ fn minus_after_an_operand_subtracts_and_a_sign_binds_looser_than_a_call() {
         "4 4 4 2\n6 6 -1\n-1 1 -5\n-9223372036854775808\n"
     );
 }
+
+#[test]
+fn a_counter_that_only_met_literals_takes_the_type_of_the_parameter_it_is_passed_to() {
+    let src = r#"
+        use std::any;
+        use std::io;
+        fn wide(n: i64) -> _ { any::type_of(n) }
+        fn narrow(n: u8) -> _ { any::type_of(n) }
+        fn main() {
+            let i = 0;
+            while i < 3 { i = i + 1; }
+            io::println("{} {} {}", wide(i), narrow(i), any::type_of(i as i64));
+        }"#;
+    assert_eq!(run(src), Ok("i64 u8 i64\n".into()));
+    let too_large = "fn narrow(n: u8) {} fn main() { let i = 255; i = i + 1; narrow(i); }";
+    assert_eq!(run(too_large), Err("expected `u8`, found 256".into()));
+}
