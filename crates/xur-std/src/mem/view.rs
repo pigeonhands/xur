@@ -1,11 +1,11 @@
 //! `mem::view`: a range of memory read and written in place.
 
 use facet::Facet;
+use xur_runtime::memory::{load, store};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Raise, RunResult, RuntimeError, XurPtr};
 
 use crate::bytes::{Error, number_methods, out_of_range};
-use crate::reflect::layout::memory::{load, store};
 
 /// The `len` bytes at `address`, which stay where they are. Nothing keeps
 /// them there: that they still are is the script's claim, each time.
@@ -62,7 +62,8 @@ impl BytesView {
 /// The `N` bytes at `offset` in `view`.
 fn read_at<const N: usize>(view: &BytesView, offset: usize) -> RunResult<[u8; N]> {
     view.check(offset, N)?;
-    let bytes = load(view.address, offset, N)?;
+    // SAFETY: the script vouches for the view's memory, each time it is used.
+    let bytes = unsafe { load(view.address, offset, N) }?;
     bytes
         .try_into()
         .map_err(|_| out_of_range(offset, N, view.len))
@@ -70,7 +71,8 @@ fn read_at<const N: usize>(view: &BytesView, offset: usize) -> RunResult<[u8; N]
 
 fn write_at(view: &BytesView, offset: usize, bytes: &[u8]) -> RunResult<()> {
     view.check(offset, bytes.len())?;
-    store(view.address, offset, bytes)
+    // SAFETY: as in `read_at`.
+    unsafe { store(view.address, offset, bytes) }
 }
 
 pub(super) fn register(module: &mut ModuleBuilder<'_>) {
@@ -86,7 +88,8 @@ pub(super) fn register(module: &mut ModuleBuilder<'_>) {
         })
         // The bytes as they are now, in a buffer of their own.
         .method("to_bytes", |view: &BytesView| -> Raise<Vec<u8>> {
-            Raise(load(view.address, 0, view.len))
+            // SAFETY: as in `read_at`.
+            Raise(unsafe { load(view.address, 0, view.len) })
         })
         // Part of the view: the same memory, not a copy.
         .named_method(

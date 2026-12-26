@@ -5,6 +5,7 @@ mod view;
 
 #[cfg(feature = "mem-native")]
 use facet::Facet;
+use xur_runtime::layout::Layout;
 use xur_runtime::registry::RawSig;
 #[cfg(feature = "mem-scan")]
 use xur_runtime::registry::XurType;
@@ -12,7 +13,7 @@ use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, TypeD
 #[cfg(feature = "mem-native")]
 use xur_runtime::{Raise, XurBytes, XurPtr};
 
-use crate::reflect::layout::{layout_of_def, type_arg_layout};
+use crate::reflect::layout::type_arg_layout;
 
 /// A recoverable memory error: an OS allocation/free/protect operation failed.
 /// Match it as `Err(mem::Error::Os(msg))`.
@@ -40,7 +41,7 @@ pub(crate) fn register(registry: &Registry) {
             RawSig::new().returns(TypeDesc::of::<i64>()),
             |cx, args| {
                 let layout = type_arg_layout(cx, args, "size_of")?;
-                Ok(Value::int(layout.byte_size() as i64))
+                Ok(Value::int(layout.size() as i64))
             },
         )
         .raw_function_sig(
@@ -48,7 +49,7 @@ pub(crate) fn register(registry: &Registry) {
             RawSig::new().returns(TypeDesc::of::<i64>()),
             |cx, args| {
                 let layout = type_arg_layout(cx, args, "align_of")?;
-                Ok(Value::int(layout.alignment() as i64))
+                Ok(Value::int(layout.align() as i64))
             },
         )
         .raw_function_sig(
@@ -75,9 +76,7 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Adt(adt)] = args else {
                     return Err(RuntimeError::new("`size_of_val` takes a struct"));
                 };
-                Ok(Value::int(
-                    layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
-                ))
+                Ok(Value::int(Layout::of_struct(cx, adt.ctor)?.size() as i64))
             },
         )
         .raw_function_sig(
@@ -96,9 +95,7 @@ pub(crate) fn register(registry: &Registry) {
 /// reads, writes and scans at arbitrary addresses.
 #[cfg(feature = "mem-native")]
 fn register_native(registry: &Registry) {
-    registry.set_host_memory(std::sync::Arc::new(
-        crate::reflect::layout::memory::ProcessMemory,
-    ));
+    registry.set_host_memory(std::sync::Arc::new(xur_runtime::layout::ProcessMemory));
     registry.module("std::mem").ty::<Error>();
     let mut mem = registry.module("std::mem");
     view::register(&mut mem);
@@ -209,9 +206,7 @@ fn register_struct_methods(registry: &Registry) {
                 let [Value::Adt(adt)] = args else {
                     return Err(RuntimeError::new("`byte_size` takes no arguments"));
                 };
-                Ok(Value::int(
-                    layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
-                ))
+                Ok(Value::int(Layout::of_struct(cx, adt.ctor)?.size() as i64))
             },
         )
         .raw_method_sig(
@@ -510,8 +505,8 @@ fn struct_to_bytes(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [value @ Value::Adt(adt)] = args else {
         return Err(RuntimeError::new("`to_bytes` takes a struct"));
     };
-    let layout = layout_of_def(cx, adt.ctor, 0)?;
-    let mut buffer = vec![0; layout.byte_size()];
+    let layout = Layout::of_struct(cx, adt.ctor)?;
+    let mut buffer = vec![0; layout.size()];
     layout.write(cx, &mut buffer, 0, value)?;
     Ok(Value::bytes(buffer))
 }

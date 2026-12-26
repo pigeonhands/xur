@@ -1,25 +1,23 @@
 //! Structs in the process's memory, read and written a field at a time.
-//!
-//! Other threads, and native code, may be changing the memory meanwhile, so
-//! nothing here borrows it: each access copies the bytes it needs to or from
-//! a buffer of its own.
 
 use std::sync::Arc;
 
 use xur_resolve::{DefId, PrimTy, RtType};
-use xur_runtime::{
-    Context, FieldPlace, HostMemory, Pointee, RunResult, RuntimeError, StructMemory, Value,
-};
 
-use super::{Field, Kind, Layout, LayoutData, layout_of_def};
+use super::{Field, FieldKind, Layout, LayoutData};
+use crate::memory::{load, store};
+use crate::{Context, HostMemory, Pointee, RunResult, RuntimeError, StructMemory, Value};
+
+pub use crate::host_memory::FieldPlace;
 
 /// The memory of this process, by address.
-pub(crate) struct ProcessMemory;
+#[derive(Debug)]
+pub struct ProcessMemory;
 
 impl HostMemory for ProcessMemory {
     fn read_scalar(&self, pointee: Pointee, address: u64) -> RunResult<Value> {
         let kind = match pointee {
-            Pointee::Prim(prim) => Kind::from_rt_type(&RtType::Prim(prim)).ok_or_else(|| {
+            Pointee::Prim(prim) => FieldKind::from_rt_type(&RtType::Prim(prim)).ok_or_else(|| {
                 RuntimeError::new(format!(
                     "a `{}` has no fixed size in memory, so it can't be read through a pointer{}",
                     prim.name(),
@@ -34,7 +32,7 @@ impl HostMemory for ProcessMemory {
                     }
                 ))
             })?,
-            Pointee::Pointer => Kind::Pointer(RtType::Ptr(Box::new(RtType::Any))),
+            Pointee::Pointer => FieldKind::Pointer(RtType::Ptr(Box::new(RtType::Any))),
             Pointee::Unknown | Pointee::Struct(_) => {
                 return Err(RuntimeError::new(
                     "this pointer doesn't say what it points at: cast it first, \
@@ -49,22 +47,22 @@ impl HostMemory for ProcessMemory {
             offset: 0,
         };
         let native_order = Layout(Arc::new(LayoutData::empty(String::new(), None)));
-        native_order.read_field(&field, &load(address, 0, field.kind.size())?, 0)
+        native_order.read_field(&field, &here(address, 0, field.kind.size())?, 0)
     }
 
     fn layout(&self, cx: &dyn Context, def: DefId) -> RunResult<Arc<dyn StructMemory>> {
-        Ok(Arc::new(layout_of_def(cx, def, 0)?))
+        Ok(Arc::new(Layout::of_struct(cx, def)?))
     }
 }
 
 impl StructMemory for Layout {
     fn read(&self, address: u64) -> RunResult<Value> {
-        Layout::read(self, &load(address, 0, self.0.size)?, 0)
+        Layout::read(self, &here(address, 0, self.0.size)?, 0)
     }
 
     fn read_field(&self, address: u64, index: usize) -> RunResult<Value> {
         let field = self.field_at_index(index)?;
-        let bytes = load(address, field.offset, field.kind.size())?;
+        let bytes = here(address, field.offset, field.kind.size())?;
         Layout::read_field(self, field, &bytes, 0)
     }
 
@@ -73,8 +71,8 @@ impl StructMemory for Layout {
         let mut parts = Vec::new();
         self.encode_parts(self.field_at_index(index)?, value, 0, &mut parts)?;
         for (offset, bytes) in parts {
-            if load(address, offset, bytes.len())? != bytes {
-                store(address, offset, &bytes)?;
+            if here(address, offset, bytes.len())? != bytes {
+                put(address, offset, &bytes)?;
             }
         }
         Ok(())
@@ -85,20 +83,22 @@ impl StructMemory for Layout {
         let offset = *offset;
         match kind {
             // A single byte has no order.
-            Kind::Int { .. } | Kind::Float { .. } | Kind::Bool
+            FieldKind::Int { .. } | FieldKind::Float { .. } | FieldKind::Bool
                 if kind.size() > 1 && self.0.big_endian != cfg!(target_endian = "big") =>
             {
                 None
             }
-            Kind::Int { .. } | Kind::Float { .. } | Kind::Bool => Some(FieldPlace::Scalar {
-                offset,
-                size: kind.size(),
-            }),
-            Kind::Struct(inner) => Some(FieldPlace::Struct {
+            FieldKind::Int { .. } | FieldKind::Float { .. } | FieldKind::Bool => {
+                Some(FieldPlace::Scalar {
+                    offset,
+                    size: kind.size(),
+                })
+            }
+            FieldKind::Struct(inner) => Some(FieldPlace::Struct {
                 offset,
                 def: inner.0.ctor?,
             }),
-            Kind::Bytes(_) | Kind::Pointer(_) => None,
+            FieldKind::Bytes(_) | FieldKind::Pointer(_) => None,
         }
     }
 }
@@ -123,7 +123,7 @@ impl Layout {
     ) -> RunResult<()> {
         let offset = base + field.offset;
         match (&field.kind, value) {
-            (Kind::Struct(inner), Value::Adt(adt)) if inner.0.ctor == Some(adt.ctor) => {
+            (FieldKind::Struct(inner), Value::Adt(adt)) if inner.0.ctor == Some(adt.ctor) => {
                 for (field, value) in inner.0.fields.iter().zip(&adt.fields) {
                     inner.encode_parts(field, value, offset, parts)?;
                 }
@@ -137,44 +137,15 @@ impl Layout {
     }
 }
 
-/// Where `len` bytes at `offset` from `address` start, if they can be
-/// anywhere.
-fn place(address: u64, offset: usize, len: usize) -> RunResult<usize> {
-    if address == 0 {
-        return Err(RuntimeError::new("this pointer is null"));
-    }
-    usize::try_from(address)
-        .ok()
-        .and_then(|address| address.checked_add(offset))
-        .filter(|start| start.checked_add(len).is_some())
-        .ok_or_else(|| {
-            RuntimeError::new(format!("{address:#x} is not an address on this platform"))
-        })
+/// The `len` bytes at `offset` from `address`, where a script says there is
+/// something to read.
+fn here(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>> {
+    // SAFETY: the script vouches for the address, as for every raw read.
+    unsafe { load(address, offset, len) }
 }
 
-/// The `len` bytes at `offset` from `address`.
-pub(crate) fn load(address: u64, offset: usize, len: usize) -> RunResult<Vec<u8>> {
-    let start = place(address, offset, len)?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(len)
-        .map_err(|_| RuntimeError::new(format!("not enough memory for {len} byte(s)")))?;
-    // SAFETY: the script vouches that these bytes are readable, as for every
-    // raw read; `bytes` has room for `len`, all of which the copy initialises.
-    unsafe {
-        std::ptr::copy_nonoverlapping(start as *const u8, bytes.as_mut_ptr(), len);
-        bytes.set_len(len);
-    }
-    Ok(bytes)
-}
-
-/// Puts `bytes` at `offset` from `address`.
-pub(crate) fn store(address: u64, offset: usize, bytes: &[u8]) -> RunResult<()> {
-    let start = place(address, offset, bytes.len())?;
-    // SAFETY: the script vouches that these bytes are writable, as for every
-    // raw write; `bytes` is a buffer of ours, which nothing else points at.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), start as *mut u8, bytes.len());
-    }
-    Ok(())
+/// Puts `bytes` at `offset` from `address`, where a script says they can go.
+fn put(address: u64, offset: usize, bytes: &[u8]) -> RunResult<()> {
+    // SAFETY: the script vouches for the address, as for every raw write.
+    unsafe { store(address, offset, bytes) }
 }
