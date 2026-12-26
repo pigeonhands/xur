@@ -40,7 +40,7 @@ xur=../target/release/xur
 
 echo "==> [2/3] profiling: benchmark cases (x2) + standalone example/lang scripts"
 for _ in 1 2; do
-    for c in fib loop fields; do "$xur" run "cases/$c.xur" >/dev/null; done
+    for c in fib loop fields methods calls float index closure strs push enums; do "$xur" run "cases/$c.xur" >/dev/null; done
 done
 for f in ../example/lang/*.xur; do
     timeout 30 "$xur" run "$f" >/dev/null 2>&1 || true   # skip any needing args/files

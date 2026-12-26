@@ -1,0 +1,15 @@
+// Closure calls: one call each round of a closure that reads a captured
+// variable.
+use std::io;
+
+fn main() {
+    let k = 3;
+    let f = |x| x * k + 1;
+    let i = 0;
+    let sum = 0;
+    while i < 2000000 {
+        sum = (sum + f(i)) % 1000000007;
+        i = i + 1;
+    }
+    io::println("sum = {}", sum);
+}

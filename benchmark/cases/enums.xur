@@ -1,0 +1,28 @@
+// Enums: each round builds two variants with fields, and matches on three
+// values in a function that takes the enum.
+use std::io;
+
+enum Shape {
+    Square(i64),
+    Rect(i64, i64),
+    Empty,
+}
+
+fn area(s: Shape) -> i64 {
+    match s {
+        Shape::Square(a) => a * a,
+        Shape::Rect(a, b) => a * b,
+        Shape::Empty => 0,
+    }
+}
+
+fn main() {
+    let i = 0;
+    let sum = 0;
+    while i < 1000000 {
+        sum = sum + area(Shape::Square(i % 10)) + area(Shape::Rect(i % 7, 3)) + area(Shape::Empty);
+        sum = sum % 1000000007;
+        i = i + 1;
+    }
+    io::println("sum = {}", sum);
+}

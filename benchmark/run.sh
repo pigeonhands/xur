@@ -48,14 +48,14 @@ min_seconds() {
     echo "$best"
 }
 
-cases=(fib loop fields methods calls)
+cases=(fib loop fields methods calls float index closure strs push enums)
 json="results/$stamp.json"
 hist="results/history.csv"
 [[ -f "$hist" ]] || echo "timestamp,commit,case,xur_ms,python_ms,ratio" >"$hist"
 
 echo "xur $("$XUR" run cases/fib.xur >/dev/null 2>&1 && echo ok) @ $commit — best CPU-ms of $RUNS runs"
-printf '%-6s %12s %12s %9s\n' case 'xur (cpu-ms)' 'python (cpu-ms)' 'xur/py'
-printf -- '-%.0s' {1..43}; echo
+printf '%-8s %12s %12s %9s\n' case 'xur (cpu-ms)' 'python (cpu-ms)' 'xur/py'
+printf -- '-%.0s' {1..45}; echo
 entries=""
 for c in "${cases[@]}"; do
     # Sanity: both implementations must compute the same answer.
@@ -68,7 +68,7 @@ for c in "${cases[@]}"; do
     xms=$(awk -v s="$xs" 'BEGIN{printf "%.1f", s*1000}')
     pms=$(awk -v s="$ps" 'BEGIN{printf "%.1f", s*1000}')
     ratio=$(awk -v a="$xs" -v b="$ps" 'BEGIN{printf "%.2f", a/b}')
-    printf '%-6s %12s %12s %8sx\n' "$c" "$xms" "$pms" "$ratio"
+    printf '%-8s %12s %12s %8sx\n' "$c" "$xms" "$pms" "$ratio"
     echo "$stamp,$commit,$c,$xms,$pms,$ratio" >>"$hist"
     entries="$entries${entries:+,}{\"case\":\"$c\",\"xur_ms\":$xms,\"python_ms\":$pms,\"ratio\":$ratio}"
 done

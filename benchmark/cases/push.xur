@@ -1,0 +1,14 @@
+// Building a list one `push` at a time, then a `for` loop over it.
+use std::io;
+
+fn main() {
+    let xs = [];
+    for i in 0..2000000 {
+        xs.push(i);
+    }
+    let sum = 0;
+    for x in xs {
+        sum = (sum + x) % 1000000007;
+    }
+    io::println("sum = {}", sum);
+}

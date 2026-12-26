@@ -1,0 +1,16 @@
+// Short strings: each round joins two, compares the result and asks its
+// length (a built-in method returning an `i64`).
+use std::io;
+
+fn main() {
+    let i = 0;
+    let n = 0;
+    while i < 1000000 {
+        let s = "ab" + "cd";
+        if s == "abcd" {
+            n = n + s.len();
+        }
+        i = i + 1;
+    }
+    io::println("n = {}", n);
+}

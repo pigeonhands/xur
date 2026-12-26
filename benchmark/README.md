@@ -31,6 +31,12 @@ the **`xur/py` ratio** is the stable signal — watch it, not the raw ms.
 | `fields` | 5M struct field reads + writes — named-field get/set on a `Value::Adt` |
 | `calls` | 2M iterations × 3 calls to small functions (typed integer parameters, a struct argument), alternating callees — the fixed cost of a call |
 | `methods` | 2M iterations × 3 `receiver.method()` calls (two `impl` methods on a struct, one built-in list method) — runtime method dispatch |
+| `float` | 3M iterations of an `f64` multiply and add |
+| `index` | 3M iterations reading one list element and writing another — indexing and the element-type check |
+| `closure` | 2M calls of a closure that reads a captured variable |
+| `strs` | 1M iterations joining two short strings, comparing the result and taking its length |
+| `push` | a list built by 2M `push` calls, then a `for` loop over it |
+| `enums` | 1M iterations × 3 calls that `match` on an enum, two of them on a newly built value |
 
 `loop` is kept modular so the running sum stays within i64, matching Python
 (whose ints are arbitrary-precision) — this measures interpreter speed, not
@@ -74,4 +80,5 @@ writes a flamegraph for that run.
 ## Adding a case
 
 Drop `cases/<name>.xur` and `cases/<name>.py` computing the same thing (same
-printed output), then add `<name>` to the `cases=(...)` list in `run.sh`.
+printed output), then add `<name>` to the `cases=(...)` list in `run.sh`
+and to the profiling loop in `pgo-build.sh`.

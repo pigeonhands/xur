@@ -1,0 +1,13 @@
+// Float arithmetic: a multiply and an add on an `f64` each round, beside an
+// integer loop counter.
+use std::io;
+
+fn main() {
+    let i = 0;
+    let x = 0.5;
+    while i < 3000000 {
+        x = x * 0.999 + 0.25;
+        i = i + 1;
+    }
+    io::println("x = {}", x > 1.0);
+}
