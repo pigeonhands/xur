@@ -41,6 +41,7 @@ pub fn bytecode_listing(program: &Program) -> String {
         if let Some((mut function, _)) = xur_bytecode::lower(program, &items, def) {
             // The code as the VM runs it.
             xur_bytecode::fold_copies(&mut function);
+            xur_bytecode::hoist_constants(&mut function);
             writeln!(
                 listing,
                 "{}",

@@ -174,3 +174,43 @@ fn rounds_are_counted_towards_the_function_that_loops() {
     );
     assert_eq!(events, ["inner compiled"]);
 }
+
+differential!(
+    numbers_used_in_nested_loops,
+    ["f"],
+    "81 45\n",
+    r#"
+    #[jit(always)]
+    fn f(n: u8) -> str {
+        let count = n;
+        let half = 0.0;
+        for i in 0..4 {
+            let j = 0;
+            while j < 5 {
+                count = count + 4;
+                half = half + 2.25;
+                j = j + 1;
+            }
+        }
+        std::fmt::format("{} {}", count, half)
+    }
+    fn main() { std::io::println("{}", f(1)); }"#
+);
+
+differential!(
+    a_number_set_in_one_branch_of_a_loop,
+    ["f"],
+    "0 0 5 0\n",
+    r#"
+    #[jit(always)]
+    fn f(at: i64) -> str {
+        let seen = "";
+        for i in 0..4 {
+            let step = 0;
+            if i == at { step = 5; }
+            seen = std::fmt::format("{}{}{}", seen, if i == 0 { "" } else { " " }, step);
+        }
+        seen
+    }
+    fn main() { std::io::println("{}", f(2)); }"#
+);

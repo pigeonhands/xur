@@ -746,3 +746,4 @@ fn a_typed_let_hints_its_initialiser_not_a_call_inside_it() {
 }
 
 mod diagnostics;
+mod hoist;

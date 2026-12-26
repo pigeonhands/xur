@@ -198,6 +198,7 @@ fn the_bytecode_listing_is_the_code_the_vm_runs() {
         .unwrap();
     let (mut function, _) = xur::bytecode::lower(&program, &items, def).unwrap();
     xur::bytecode::fold_copies(&mut function);
+    xur::bytecode::hoist_constants(&mut function);
     let run = xur::bytecode::display_function(&function, program.resolutions()).to_string();
     assert_eq!(listing, format!("{run}\n"));
 }

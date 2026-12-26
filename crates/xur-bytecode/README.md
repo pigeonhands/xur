@@ -19,7 +19,9 @@ message if it is run.
 ```rust
 use std::path::Path;
 
-use xur_bytecode::{ItemIndex, display_function, fold_copies, lower, lower_program};
+use xur_bytecode::{
+    ItemIndex, display_function, fold_copies, hoist_constants, lower, lower_program,
+};
 use xur_resolve::{DefKind, Namespace, Program, Res};
 use xur_span::{MemoryFileLoader, Symbol};
 
@@ -48,6 +50,7 @@ else {
 let (mut function, diags) = lower(&program, &items, double).unwrap();
 assert!(diags.is_empty());
 fold_copies(&mut function);
+hoist_constants(&mut function);
 println!("{}", display_function(&function, resolutions));
 
 // Every function at once, for what is wrong with code that hasn't run.

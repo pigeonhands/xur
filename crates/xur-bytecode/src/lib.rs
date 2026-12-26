@@ -11,16 +11,17 @@
 //! checker. Both return the mistakes that only lowering finds (a struct
 //! literal missing a field, `break` outside a loop) as diagnostics, and
 //! lower the offending code to an instruction that raises the same message
-//! if it is run. [`fold_copies`] is the one optimisation: it removes the
-//! copies lowering leaves behind. [`display_function`] prints a function as
-//! text.
+//! if it is run. Two optimisations follow, in this order: [`fold_copies`]
+//! removes the copies lowering leaves behind, and [`hoist_constants`] loads the
+//! numbers a loop uses once, before it. [`display_function`] prints a function
+//! as text.
 //!
 //! # Lowering a function
 //!
 //! ```
 //! use std::path::Path;
 //!
-//! use xur_bytecode::{ItemIndex, display_function, fold_copies, lower};
+//! use xur_bytecode::{ItemIndex, display_function, fold_copies, hoist_constants, lower};
 //! use xur_resolve::{DefKind, Namespace, Program, Res};
 //! use xur_span::{MemoryFileLoader, Symbol};
 //!
@@ -46,6 +47,7 @@
 //! let (mut function, diags) = lower(&program, &items, double).unwrap();
 //! assert!(diags.is_empty());
 //! fold_copies(&mut function);
+//! hoist_constants(&mut function);
 //! assert_eq!(function.params, 1);
 //! let listing = display_function(&function, resolutions);
 //! assert!(listing.contains("r0 * r"), "{listing}");
@@ -53,6 +55,7 @@
 
 mod display;
 mod fold;
+mod hoist;
 pub mod ir;
 mod liveness;
 mod lower;
@@ -61,6 +64,7 @@ mod types;
 
 pub use display::display_function;
 pub use fold::fold_copies;
+pub use hoist::hoist_constants;
 pub use ir::{
     Block, BlockId, Constant, Decorator, DefRef, FieldSlot, Function, Inst, InstKind, LitElem,
     RecordFields, Reg, RtType, Terminator, TypeArg,
