@@ -1,6 +1,7 @@
 //! Pointers that know what they point at.
 
-use super::run;
+use super::*;
+use xur_runtime::Value;
 
 /// Runs `body` in a `main` after a few structs.
 fn run_main(body: &str) -> Result<String, String> {
@@ -286,7 +287,7 @@ fn a_host_that_gives_no_memory_has_pointers_that_cannot_be_followed() {
 }
 
 /// Runs `body` with `p`, a pointer to an `S`, in a host with no memory
-/// access.
+/// access, where the layout of `S` is known already.
 fn without_memory(body: &str) -> Result<String, String> {
     const PRELUDE: &str = "pub enum Option<T> { None, Some(T) }\n\
         pub enum Result<T, E> { Ok(T), Err(E) }\n\
@@ -298,13 +299,18 @@ fn without_memory(body: &str) -> Result<String, String> {
         .register_attribute::<xur_runtime::JitLevel>("jit", xur_resolve::AttributeKind::Fn);
     registry
         .module("host")
-        .named_function("pointer", &[], || xur_runtime::XurPtr(16));
+        .named_function("pointer", &[], || xur_runtime::XurPtr(16))
+        .raw_function("size_of", |cx, _args| {
+            let def = cx.type_args().first().and_then(|ty| ty.def);
+            let layout = cx.struct_layout(def.expect("a struct"))?;
+            Ok(Value::int(layout.size() as i64))
+        });
     let source = format!(
         "struct Inner {{ b: f32 }}
          struct S {{ a: u32, inner: Inner }}
          #[jit(always)]
          fn follow(p: *S) {{ {body} }}
-         fn main() {{ follow(host::pointer() as *S); }}"
+         fn main() {{ host::size_of::<S>(); follow(host::pointer() as *S); }}"
     );
     super::run_files_over(registry, Some(PRELUDE), &[("main.xur", &source)])
 }
@@ -326,4 +332,41 @@ fn no_way_of_following_a_pointer_gets_past_a_host_that_gives_no_memory() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_struct_is_laid_out_once_for_everything_that_asks() {
+    let source = r#"
+        use std::{mem, reflect, thread};
+        struct Inner { b: f32 }
+        struct S { a: u32, inner: Inner }
+        #[jit(always)]
+        fn sum(p: *S) -> f64 { p.a = p.a + 1; p.inner.b = 0.5; p.a.to_float() }
+        fn main() -> i64 {
+            let page = mem::alloc_page(4096);
+            for _ in 0..3 {
+                mem::size_of::<S>();
+                mem::to_bytes(*(page as *S));
+                thread::spawn(|| sum(page as *S)).join();
+            }
+            [1, 2, 3].map(|n| { let p = page as *S; p.a = n as u32; reflect::layout::<S>().size() });
+            let size = mem::size_of::<S>();
+            mem::free_page(page, 4096);
+            size
+        }"#;
+    let registry = Arc::new(xur_std::registry());
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", source)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let vm = Vm::new(program, registry, Box::new(Output::default()));
+    assert_eq!(vm.run_main(), Ok(Value::int(8)));
+    let computed = &vm.shared.struct_layouts.computed;
+    // `S`, and `Inner` for `p.inner.b` in compiled code.
+    let structs = if cfg!(feature = "jit") { 2 } else { 1 };
+    assert_eq!(computed.load(std::sync::atomic::Ordering::Relaxed), structs);
 }

@@ -81,6 +81,7 @@ mod pointers;
 mod records;
 mod reflect;
 mod repr;
+mod struct_layouts;
 mod thread_errors;
 mod types;
 mod world;
@@ -155,6 +156,7 @@ struct Shared {
     consts: Mutex<HashMap<DefId, Value>>,
     /// What has been derived about each struct and variant so far.
     ctor_facts: ctor_facts::CtorFactsTable,
+    struct_layouts: struct_layouts::StructLayouts,
     /// Decorated function values, cached after first application.
     decorated: Mutex<HashMap<DefId, Value>>,
     stdout: Mutex<Box<dyn Write + Send>>,
@@ -283,6 +285,7 @@ impl Vm {
             code: RwLock::new(HashMap::new()),
             consts: Mutex::new(HashMap::new()),
             ctor_facts: ctor_facts::CtorFactsTable::default(),
+            struct_layouts: struct_layouts::StructLayouts::default(),
             decorated: Mutex::new(HashMap::new()),
             stdout: Mutex::new(options.stdout),
             unjoined_thread_errors: Arc::new(thread_errors::UnjoinedThreadErrors::new(Arc::clone(

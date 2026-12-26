@@ -48,7 +48,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 let Some(def) = ty.def else {
                     return Err(RuntimeError::new(format!("`{}` has no layout", ty.name)));
                 };
-                let layout = Layout::of_struct(cx, def)?;
+                let layout = cx.struct_layout(def)?;
                 into_value(cx, layout)
             },
         )
@@ -61,7 +61,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 let [Value::Adt(adt)] = args else {
                     return Err(RuntimeError::new("`layout_of` takes a struct value"));
                 };
-                let layout = Layout::of_struct(cx, adt.ctor)?;
+                let layout = cx.struct_layout(adt.ctor)?;
                 into_value(cx, layout)
             },
         );
@@ -275,7 +275,7 @@ pub(crate) fn type_arg_layout(cx: &dyn Context, args: &[Value], name: &str) -> R
     let Some(def) = ty.def else {
         return Err(RuntimeError::new(format!("`{}` has no layout", ty.name)));
     };
-    Layout::of_struct(cx, def)
+    cx.struct_layout(def)
 }
 
 fn layout_arg(args: &[Value]) -> RunResult<Layout> {

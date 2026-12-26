@@ -5,7 +5,6 @@ mod view;
 
 #[cfg(feature = "mem-native")]
 use facet::Facet;
-use xur_runtime::layout::Layout;
 use xur_runtime::registry::RawSig;
 #[cfg(feature = "mem-scan")]
 use xur_runtime::registry::XurType;
@@ -76,7 +75,7 @@ pub(crate) fn register(registry: &Registry) {
                 let [Value::Adt(adt)] = args else {
                     return Err(RuntimeError::new("`size_of_val` takes a struct"));
                 };
-                Ok(Value::int(Layout::of_struct(cx, adt.ctor)?.size() as i64))
+                Ok(Value::int(cx.struct_layout(adt.ctor)?.size() as i64))
             },
         )
         .raw_function_sig(
@@ -206,7 +205,7 @@ fn register_struct_methods(registry: &Registry) {
                 let [Value::Adt(adt)] = args else {
                     return Err(RuntimeError::new("`byte_size` takes no arguments"));
                 };
-                Ok(Value::int(Layout::of_struct(cx, adt.ctor)?.size() as i64))
+                Ok(Value::int(cx.struct_layout(adt.ctor)?.size() as i64))
             },
         )
         .raw_method_sig(
@@ -505,7 +504,7 @@ fn struct_to_bytes(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [value @ Value::Adt(adt)] = args else {
         return Err(RuntimeError::new("`to_bytes` takes a struct"));
     };
-    let layout = Layout::of_struct(cx, adt.ctor)?;
+    let layout = cx.struct_layout(adt.ctor)?;
     let mut buffer = vec![0; layout.size()];
     layout.write(cx, &mut buffer, 0, value)?;
     Ok(Value::bytes(buffer))

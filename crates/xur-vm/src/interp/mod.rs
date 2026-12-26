@@ -139,7 +139,8 @@ pub(crate) struct Interp<'s> {
     /// ctor, so `p.field = v` skips re-deriving the types and taking the
     /// `items`/`program` locks (see `Shared::field_types`).
     field_type_cache: RefCell<DefCache<FieldTypes>>,
-    /// How recently pointed-at structs are laid out in memory.
+    /// How recently pointed-at structs are laid out in memory, so following a
+    /// pointer takes no lock (see [`crate::struct_layouts`]).
     layout_cache: RefCell<DefCache<Layout>>,
     /// The facts about recently met structs and variants, so a type check or
     /// a `?` takes no lock (see [`crate::ctor_facts`]).
@@ -410,12 +411,13 @@ impl<'s> Interp<'s> {
         }
     }
 
-    /// The layout of the struct `def`, worked out once.
+    /// The layout of the struct `def`, via a small cache over the program's
+    /// table.
     pub(crate) fn struct_layout(&self, def: DefId) -> RunResult<Layout> {
         if let Some(layout) = self.layout_cache.borrow().get(def) {
             return Ok(layout.clone());
         }
-        let layout = Layout::of_struct(self, def)?;
+        let layout = self.shared.struct_layout(self, def)?;
         self.layout_cache.borrow_mut().insert(def, layout.clone());
         Ok(layout)
     }

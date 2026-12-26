@@ -6,6 +6,7 @@ use std::sync::Arc;
 use xur_bytecode::Function;
 use xur_resolve::{DefId, LangItems};
 use xur_runtime::convert::ConvertCx;
+use xur_runtime::layout::Layout;
 use xur_runtime::marshal::describe_error;
 use xur_runtime::{
     AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, RuntimeErrorKind, ScriptThread,
@@ -130,6 +131,10 @@ impl Context for Interp<'_> {
 
     fn adt_info(&self, def: DefId) -> Option<AdtInfo> {
         Interp::adt_info(self, def)
+    }
+
+    fn struct_layout(&self, def: DefId) -> RunResult<Layout> {
+        Interp::struct_layout(self, def)
     }
 
     fn methods(&self, value: &Value) -> Vec<String> {

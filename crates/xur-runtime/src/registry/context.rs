@@ -3,6 +3,7 @@
 use xur_resolve::{DefId, RtType};
 
 use crate::convert::ConvertCx;
+use crate::layout::Layout;
 use crate::{AdtInfo, RunResult, RuntimeError, ScriptThread, Value};
 
 /// What a native function can ask of the running program.
@@ -53,6 +54,14 @@ pub trait Context: ConvertCx {
     fn type_of(&self, value: &Value) -> RtType;
     /// The struct or enum variant `def`, or `None` if it is neither.
     fn adt_info(&self, def: DefId) -> Option<AdtInfo>;
+    /// How the struct or enum variant `def` is laid out in memory. An engine
+    /// works each one out once, by [`Layout::of_struct`]. Fails if `def` is
+    /// neither, or its attributes make no sense, and by default always.
+    fn struct_layout(&self, _def: DefId) -> RunResult<Layout> {
+        Err(RuntimeError::new(
+            "only structs and enum variants have layouts",
+        ))
+    }
     /// The names of the methods `value.name()` can call.
     fn methods(&self, value: &Value) -> Vec<String>;
     /// `value.name`.
