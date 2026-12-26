@@ -282,3 +282,33 @@ fn a_part_of_a_list_has_its_type() {
         );
     }
 }
+
+#[test]
+fn a_number_stored_in_a_typed_list_takes_its_type() {
+    let body = |list: &str, store: &str| {
+        run_main(&format!(
+            "let xs: {list} = [1, 2]; {store} \
+             io::println(\"{{}} {{}}\", xs, std::any::type_of(xs[0]));"
+        ))
+    };
+    for store in ["xs[0] = 7;", "let n: LIST = [7]; xs[0] = n[0];"] {
+        for ty in ["i64", "u8"] {
+            let list = format!("[{ty}]");
+            assert_eq!(
+                body(&list, &store.replace("LIST", &list)),
+                Ok(format!("[7, 2] {ty}\n")),
+                "{store} in {list}"
+            );
+        }
+    }
+    assert_eq!(
+        body("[u8]", "xs[0] = 256;"),
+        Err("can't add 256 to a `[u8]`".into())
+    );
+    // The value is checked before the index, and the index still is.
+    assert_eq!(
+        body("[i64]", "xs[9] = \"a\";"),
+        Err("can't add string to a `[i64]`".into())
+    );
+    assert!(body("[i64]", "xs[9] = 7;").is_err());
+}

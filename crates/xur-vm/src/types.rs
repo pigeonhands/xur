@@ -9,7 +9,7 @@
 
 use crate::interp::Interp;
 use std::sync::{Arc, Mutex};
-use xur_bytecode::{PrimTy, RtType};
+use xur_bytecode::{IntKind, PrimTy, RtType};
 
 use xur_runtime::{
     IntValue, ListData, ListElem, Pointee, RunResult, RuntimeError, RuntimeErrorKind, Value, lock,
@@ -312,6 +312,9 @@ impl Interp<'_> {
     /// written (so a number that fits takes its width), and setting the
     /// type of an empty list whose type isn't decided yet.
     pub(crate) fn admit(&self, list: &Arc<Mutex<ListData>>, item: Value) -> RunResult<Value> {
+        if let Some(number) = admitted_number(&lock(list).elem, &item) {
+            return Ok(number);
+        }
         match self.list_elem(list) {
             ListElem::Untyped => Ok(item),
             ListElem::Unset => {
@@ -484,6 +487,22 @@ fn convert_number(value: &Value, ty: &RtType) -> Option<Value> {
             Some(Value::Float(float.as_type(*kind)))
         }
         _ => None,
+    }
+}
+
+/// `item` as a list of `elem`s holds it, if it is a number already of that
+/// type, or an untyped integer for a list of `i64`s. `None` is for anything
+/// else, which takes the full check of [`Interp::admit`].
+#[inline]
+pub(crate) fn admitted_number(elem: &ListElem, item: &Value) -> Option<Value> {
+    let ListElem::Typed(ty) = elem else {
+        return None;
+    };
+    match (item, &**ty) {
+        (Value::Int(IntValue::Untyped(int)), RtType::Prim(PrimTy::Int(IntKind::I64))) => {
+            Some(Value::Int(IntValue::I64(*int)))
+        }
+        _ => is_exact_number(item, ty).then(|| item.clone()),
     }
 }
 

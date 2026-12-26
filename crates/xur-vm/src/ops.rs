@@ -512,8 +512,17 @@ pub(crate) fn set_index(
 ) -> RunResult<()> {
     match (base, index) {
         (Value::List(list), Value::Int(i)) => {
-            let value = interp.admit(list, value)?;
             let mut items = lock(list);
+            let value = match crate::types::admitted_number(&items.elem, &value) {
+                Some(number) => number,
+                // Checking anything else may look at the list, or at others.
+                None => {
+                    drop(items);
+                    let value = interp.admit(list, value)?;
+                    items = lock(list);
+                    value
+                }
+            };
             let idx = i.to_i64().ok_or_else(|| out_of_range(*i, items.len()))?;
             let i = position(idx, items.len())?;
             items[i] = value;
