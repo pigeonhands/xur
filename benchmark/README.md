@@ -28,6 +28,8 @@ the **`xur/py` ratio** is the stable signal — watch it, not the raw ms.
 |------|------------------|
 | `fib`    | recursive Fibonacci — function-call overhead |
 | `loop`   | a 5M-iteration modular arithmetic loop — loop + integer ops |
+| `forrange` | a `for` over a range of 5M integers |
+| `nested` | two nested `for` loops over ranges, 2000 × 2000 rounds |
 | `fields` | 5M struct field reads + writes — named-field get/set on a `Value::Adt` |
 | `calls` | 2M iterations × 3 calls to small functions (typed integer parameters, a struct argument), alternating callees — the fixed cost of a call |
 | `methods` | 2M iterations × 3 `receiver.method()` calls (two `impl` methods on a struct, one built-in list method) — runtime method dispatch |

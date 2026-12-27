@@ -38,7 +38,7 @@ pub enum JitThread {
     Calling,
     /// A thread the VM starts for compiling. The call that got the function
     /// hot, and the calls after it, are interpreted until the compiled code
-    /// is ready.
+    /// is ready. A hot loop changes over to its own while it is running.
     Background,
 }
 

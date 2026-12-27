@@ -1009,10 +1009,13 @@ The `jit` feature adds a Cranelift JIT, off by default. Functions opt in with a
 
 A function with no `#[jit]` attribute is compiled automatically once it gets
 hot (adaptive hotpath detection): after 100 calls, or when its loops have gone
-round about 6400 times (counted roughly, 1024 at a time). In the second case the call that is running
-finishes interpreted and the next one runs the compiled code, so a function
-called once gains nothing. Two inner attributes on the **entrypoint**
-file turn this off program-wide (imported modules included):
+round about 6400 times (counted roughly, 1024 at a time). A loop that gets hot
+goes on in compiled code while it is running, so one in `main` is compiled too,
+and so is one in a closure. The loop is compiled by itself, for the types its
+variables hold at that moment, and the interpreter carries on after it; the
+function it is in is compiled by its next call. A generic function's loops stay
+interpreted. Two inner attributes on the **entrypoint** file turn this off
+program-wide (imported modules included):
 
 - `#![disable_jit]` — the JIT is off entirely; no function is ever compiled,
   even one marked `#[jit(always)]`.
@@ -1037,7 +1040,8 @@ compiler. A host that runs scripts on a thread with a deadline, such as one
 frame of a game, can move that work to a thread the VM starts for it: with the
 `jit-background` feature, `Vm::set_jit_thread(JitThread::Background)` has the
 call go on interpreting, and later calls run the compiled code once it is
-ready. That goes for a function its loops made hot and for closures too.
+ready. That goes for closures too, and for a running loop, which changes over
+once its code is ready.
 Functions marked `#[jit(always)]` or `#[jit(eager)]` are still compiled by
 their first call. `xur-stub` is built with the feature and compiles in the
 background by default; the `xur` CLI has it as an opt-in feature of the same

@@ -290,6 +290,24 @@ else, and any instruction outside the kernel, falls back to the interpreter.
 Register types are inferred by a small fixpoint so the compiled code knows
 which registers are native and which are cells.
 
+Compiled code is entered at its start, so a loop that is already running can't
+change over to its function's. When one gets hot, the VM takes the loop out
+with `extract_loops`, compiles it like a closure's body for the types the
+frame's registers hold, and runs it on copies of them. It returns the number of
+the exit it left by; the VM puts the changed registers back and interprets on
+from there:
+
+```text
+fn main                              main::loop#0  (captures: i, sum)
+  bb0: i = 0; sum = 0; goto bb1        bb0: n = 5000000; goto bb1
+  bb1: branch i < n ? bb2 : bb3        bb1: branch i < n ? bb2 : bb3
+  bb2: ...; goto bb1                   bb2: ...; goto bb1
+  bb3: println(sum)                    bb3: return 0   (go on at `main`'s bb3)
+```
+
+The outermost loop is tried first, entered at whatever block is running, and
+the ones inside it only if it can't be compiled.
+
 ## 5. Running (`xur-vm`, `xur-runtime`)
 
 The VM keeps what all threads share: the `Program` (behind a lock, since

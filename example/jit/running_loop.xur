@@ -1,0 +1,43 @@
+// A loop that gets hot goes on in compiled code while it is running, so one in
+// `main`, which is only called once, is compiled too. Nothing has to be marked.
+// Run it with `xur run --jit-events` (and the `jit` feature) to see the loops
+// compile, as `main::loop#0` and so on. Without the feature the same code runs
+// in the interpreter, with the identical result.
+
+use std::io;
+
+struct Walker {
+    x: i64,
+    steps: i64,
+}
+
+fn main() {
+    // `walker` has no written type. The loop is compiled for what it holds.
+    let walker = Walker { x: 0, steps: 0 };
+    while walker.steps < 20000 {
+        walker.x = (walker.x * 31 + 7) % 1009;
+        walker.steps = walker.steps + 1;
+    }
+    io::println("at {} after {} steps", walker.x, walker.steps);
+
+    // Entered while the inner loop runs, and compiled with the one around it.
+    let pairs = 0;
+    for i in 0..200 {
+        for j in 0..200 {
+            if (i + j) % 3 == 0 {
+                pairs = pairs + 1;
+            }
+        }
+    }
+    io::println("{} pairs", pairs);
+
+    // The interpreter carries on where the loop is left, here by a `break`.
+    let n = 1;
+    loop {
+        if n * n > 200000000 {
+            break;
+        }
+        n = n + 1;
+    }
+    io::println("first square above 200000000: {}", n);
+}

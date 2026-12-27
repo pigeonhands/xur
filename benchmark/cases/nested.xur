@@ -1,0 +1,12 @@
+// Nested loops over ranges — stresses starting and stepping a range.
+use std::io;
+
+fn main() {
+    let sum = 0;
+    for i in 0..2000 {
+        for j in 0..2000 {
+            sum = (sum + i * j) % 1000000007;
+        }
+    }
+    io::println("sum = {}", sum);
+}
