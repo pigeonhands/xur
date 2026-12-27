@@ -1,13 +1,19 @@
-//! The declared type of each register, where the program states one.
+//! The declared type of each register, where the program states one or the
+//! value it is given has one of its own.
 //!
 //! Inference types a register by how it is used, which leaves a field or index
 //! read used only in arithmetic with nothing to go on: in `q.x + 1` both
 //! operands are typed by each other. The declared types fill that gap: `q` is
 //! a parameter of type `P`, so `q.x` has the type `P` declares for `x`.
 //!
+//! A variable needs no written type for that: `let q = P { x: 1 }` gives `q`
+//! the type `P`, and `[q, q]` is a list of `P`s. A list of integers has none
+//! here, as a literal's width is decided while the program runs.
+//!
 //! This is sound because the VM keeps values to their declared types: a struct
 //! field is checked when the struct is built and when the field is assigned,
-//! and a list carries its element type. A register given two different
+//! a list carries its element type, and a variable stays of the type of its
+//! first value. A register given two different
 //! declared types (a reused temporary) has none.
 
 use xur_bytecode::{Function, InstKind, IntKind, LitElem, PrimTy, RtType, Terminator};
@@ -165,6 +171,16 @@ fn define(types: &mut [Declared], dst: usize, ty: Declared) -> bool {
     let merged = match (&types[dst], ty) {
         (Declared::Unseen, ty) => ty,
         (Declared::Known(a), Declared::Known(b)) if *a == b => return false,
+        // One struct or enum, but not with the same type arguments: which it
+        // has isn't known.
+        (
+            Declared::Known(RtType::Adt { def, name, .. }),
+            Declared::Known(RtType::Adt { def: other, .. }),
+        ) if *def == other => Declared::Known(RtType::Adt {
+            def: *def,
+            name: name.clone(),
+            args: Vec::new(),
+        }),
         (Declared::Unknown, _) => return false,
         // Still waiting on its source: keep what is known so far.
         (_, Declared::Unseen) => return false,
@@ -192,6 +208,37 @@ fn element(collection: Declared) -> Declared {
         }
         Declared::Unseen => Declared::Unseen,
         Declared::Known(_) | Declared::Unknown => Declared::Unknown,
+    }
+}
+
+/// The type of a list literal with items of the declared types `items`: the VM
+/// makes it a list of the type they all have.
+///
+/// Only of types a value can't pass for without having. A number read from a
+/// tuple may be of another width than is declared, and an integer or a list may
+/// still be waiting for its type, so lists of those have none here.
+fn list_of(items: impl Iterator<Item = Declared>) -> Declared {
+    let mut elem = None;
+    for item in items {
+        let item = match item {
+            Declared::Known(RtType::Adt { def, name, .. }) => RtType::Adt {
+                def,
+                name,
+                args: Vec::new(),
+            },
+            Declared::Known(ty @ RtType::Prim(PrimTy::Bool | PrimTy::Str | PrimTy::Bytes)) => ty,
+            Declared::Unseen => return Declared::Unseen,
+            Declared::Known(_) | Declared::Unknown => return Declared::Unknown,
+        };
+        match &elem {
+            None => elem = Some(item),
+            Some(elem) if *elem == item => {}
+            Some(_) => return Declared::Unknown,
+        }
+    }
+    match elem {
+        Some(elem) => Declared::Known(RtType::List(Box::new(elem))),
+        None => Declared::Unknown,
     }
 }
 
@@ -270,6 +317,15 @@ fn definition(
         } => (
             dst.0 as usize,
             Declared::Known(RtType::List(Box::new(elem.clone()))),
+        ),
+        InstKind::List {
+            dst,
+            items,
+            elem: LitElem::Items,
+        } => (dst.0 as usize, list_of(items.iter().map(of))),
+        InstKind::Adt { dst, ctor, .. } => (
+            dst.0 as usize,
+            known(source.constructed_type(ctor.as_u32())),
         ),
         InstKind::CallStatic { dst, def, .. } => (
             dst.0 as usize,
@@ -404,6 +460,8 @@ fn constant_type(value: &xur_bytecode::Constant) -> Declared {
         Constant::Unit => Declared::Known(RtType::Unit),
         // An integer is a valid list index whatever its width.
         Constant::Int(_) => Declared::Known(RtType::Prim(PrimTy::Int(IntKind::I64))),
-        _ => Declared::Unknown,
+        Constant::Bytes(_) => Declared::Known(RtType::Prim(PrimTy::Bytes)),
+        // Typed by inference, and a `UInt` left to the interpreter.
+        Constant::Float(_) | Constant::UInt(_) => Declared::Unknown,
     }
 }

@@ -177,6 +177,7 @@ macro_rules! differential {
     };
 }
 
+mod built_values;
 mod calls;
 mod closures_and_untyped;
 mod control_flow_and_strings;

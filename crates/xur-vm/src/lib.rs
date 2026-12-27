@@ -1043,6 +1043,15 @@ impl xur_jit::FnSource for JitFns<'_> {
         self.0.field_types(DefId::from_u32(ctor)).into_vec()
     }
 
+    fn constructed_type(&self, ctor: u32) -> Option<xur_bytecode::RtType> {
+        let def = self.0.ctor_facts(DefId::from_u32(ctor)).ty;
+        Some(xur_bytecode::RtType::Adt {
+            def,
+            name: self.0.program().resolutions().def_path(def),
+            args: Vec::new(),
+        })
+    }
+
     fn field_type_params(&self, ctor: u32) -> Vec<Option<usize>> {
         let facts = self.0.ctor_facts(DefId::from_u32(ctor));
         facts.field_type_params.to_vec()

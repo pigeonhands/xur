@@ -186,6 +186,14 @@ pub trait FnSource {
         Vec::new()
     }
 
+    /// The type of what the constructor `ctor` builds: the struct itself, or
+    /// the enum a variant belongs to, without type arguments. Types a variable
+    /// given a new struct, such as `let p = Point { x: 1 }`. Defaults to
+    /// `None`; the VM overrides it.
+    fn constructed_type(&self, _ctor: u32) -> Option<xur_bytecode::RtType> {
+        None
+    }
+
     /// For each field of the struct or variant `ctor`, which of its type's
     /// parameters the field's type is, when it is a bare one (`Some(T)`'s
     /// payload). A checked `Option<Game>` has a `Game` there. Defaults to
@@ -366,6 +374,10 @@ impl FnSource for ClosureSource<'_> {
 
     fn adt_field_types(&self, ctor: u32) -> Vec<Option<RtType>> {
         self.outer.adt_field_types(ctor)
+    }
+
+    fn constructed_type(&self, ctor: u32) -> Option<RtType> {
+        self.outer.constructed_type(ctor)
     }
 
     fn field_type_params(&self, ctor: u32) -> Vec<Option<usize>> {
