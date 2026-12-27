@@ -296,3 +296,35 @@ differential!(
         std::io::println("{} {}", i, std::any::type_name::<T>()); }
     fn main() { count::<i64>(20000); }"#
 );
+
+differential!(
+    a_loop_in_a_closure_that_changes_its_captures,
+    ["main::closure#0::loop#0"],
+    "20000 0.5\n40000 0.25\n",
+    r#"
+    fn main() {
+        let calls = 0;
+        let half = 1.0;
+        let count = |n: i64| {
+            half = half / 2.0;
+            for i in 0..n { calls = calls + 1; }
+            std::io::println("{} {}", calls, half);
+        };
+        count(20000);
+        count(20000);
+    }"#
+);
+
+differential!(
+    a_loop_in_a_closure_in_a_closure,
+    ["main::closure#0::closure#0::loop#0"],
+    "20000 20007\n",
+    r#"
+    fn main() {
+        let outer = |from: i64| {
+            let inner = |to: i64| { let i = from; while i < to { i = i + 1; } i };
+            inner(from + 20000)
+        };
+        std::io::println("{} {}", outer(0), outer(7));
+    }"#
+);

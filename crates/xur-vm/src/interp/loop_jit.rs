@@ -18,8 +18,9 @@
 //! code (see [`running_loop`](super::running_loop)), and the function itself
 //! is compiled by its next call, if there is one.
 //!
-//! A closure's loops make nothing hot: its code is compiled for the values
-//! it is called with (see [`closure_jit`](super::closure_jit)).
+//! A closure's loops carry on in compiled code too, but don't make the
+//! closure hot: its own code is compiled for the values it is called with,
+//! by the calls (see [`closure_jit`](super::closure_jit)).
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
@@ -126,15 +127,16 @@ impl Interp<'_> {
     /// next call has it compiled, unless it says otherwise, and so may the
     /// loop that is running.
     fn loops_got_hot(&mut self, function: &Function) -> LoopHeat {
-        let Some(def) = self.shared.def_of_code(function) else {
-            return LoopHeat::Interpreted;
-        };
-        match self.shared.jit_level(def) {
-            Some(JitLevel::Never) => return LoopHeat::Interpreted,
-            // Compiled already, or it can't be.
-            Some(JitLevel::Always | JitLevel::Eager) => {}
-            None if self.shared.jit_decided(def).is_some() => {}
-            None => self.ask_on_next_call(def),
+        match self.shared.owner_of_code(function) {
+            None => return LoopHeat::Interpreted,
+            Some(CodeOwner::Closure) => {}
+            Some(CodeOwner::Function(def)) => match self.shared.jit_level(def) {
+                Some(JitLevel::Never) => return LoopHeat::Interpreted,
+                // Compiled already, or it can't be.
+                Some(JitLevel::Always | JitLevel::Eager) => {}
+                None if self.shared.jit_decided(def).is_some() => {}
+                None => self.ask_on_next_call(def),
+            },
         }
         LoopHeat::Hot {
             rounds_between_tries: ROUNDS_PER_COUNT,
@@ -155,15 +157,32 @@ impl Interp<'_> {
     }
 }
 
+/// Whose code some lowered code is.
+enum CodeOwner {
+    Function(DefId),
+    Closure,
+}
+
 impl Shared {
-    /// The function whose lowered code is `function`, if it is one's.
-    fn def_of_code(&self, function: &Function) -> Option<DefId> {
-        self.code
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// What `function` is the code of, if it is in the VM's cache of code,
+    /// itself or as a closure of code that is. That is never dropped before
+    /// the VM is, so the address of any code found here stays its own.
+    fn owner_of_code(&self, function: &Function) -> Option<CodeOwner> {
+        fn has_closure(code: &Function, function: &Function) -> bool {
+            code.closures.iter().any(|closure| {
+                std::ptr::eq(Arc::as_ptr(closure), function) || has_closure(closure, function)
+            })
+        }
+        let code = self.code.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((def, _)) = code
             .iter()
             .find(|(_, code)| std::ptr::eq(Arc::as_ptr(code), function))
-            .map(|(def, _)| *def)
+        {
+            return Some(CodeOwner::Function(*def));
+        }
+        code.values()
+            .any(|code| has_closure(code, function))
+            .then_some(CodeOwner::Closure)
     }
 }
 

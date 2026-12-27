@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use xur_resolve::Program;
+use xur_runtime::Value;
 use xur_span::MemoryFileLoader;
 
 use crate::{JitEvent, JitMode, JitOutcome, JitThread, Vm};
@@ -240,6 +241,41 @@ fn each_version_of_a_closure_is_compiled_on_the_jit_thread() {
     assert_eq!(closures.len(), 2, "{compiles:?}");
     for compile in closures {
         assert_eq!(compile.thread.as_deref(), Some("xur-jit"), "{compiles:?}");
+    }
+}
+
+#[test]
+fn an_error_in_a_closure_s_loop_keeps_what_it_assigned() {
+    let src = r#"
+        fn make() {
+            let calls = 0;
+            let reached = 0;
+            |stop: i64| {
+                if stop == 0 { std::io::println("{} {}", calls, reached); return; }
+                calls = calls + 1;
+                let i = 0;
+                while i < 20000 { reached = i; let ok = 1 / (stop - i); i = i + 1; }
+            }
+        }
+        fn main() {}
+    "#;
+    for mode in [
+        JitMode::Off,
+        JitMode::Adaptive {
+            call_threshold: JitMode::DEFAULT_CALL_THRESHOLD,
+        },
+    ] {
+        let (vm, output, compiles) = vm_compiling_on(src, JitThread::Calling);
+        vm.set_jit_mode(mode);
+        let count = vm.run_fn("make").unwrap().unwrap();
+        for _ in 0..2 {
+            let error = vm.call_value(&count, &[Value::int(15000)]).unwrap_err();
+            assert!(error.message().contains("zero"), "{error:?}");
+            vm.call_value(&count, &[Value::int(0)]).unwrap();
+        }
+        assert_eq!(output.text(), "1 15000\n2 15000\n", "{mode:?}");
+        let loops = compiles.lock().unwrap().len();
+        assert_eq!(loops, usize::from(mode != JitMode::Off));
     }
 }
 

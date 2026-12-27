@@ -128,7 +128,7 @@ fn a_function_a_loop_made_hot_is_decided_once() {
 }
 
 #[test]
-fn a_loop_in_a_closure_is_not_counted() {
+fn a_loop_in_a_closure_does_not_make_the_closure_hot() {
     let events = events_of(
         r#"
     fn main() {
@@ -136,7 +136,7 @@ fn a_loop_in_a_closure_is_not_counted() {
         std::io::println("{} {}", count(10000), count(10000));
     }"#,
     );
-    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(events, ["main::closure#0::loop#0 compiled"]);
 }
 
 const SHORT_LOOPS_OVER_FIVE_CALLS: &str = r#"
