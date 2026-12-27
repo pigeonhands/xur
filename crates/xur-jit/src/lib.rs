@@ -125,6 +125,7 @@ mod group;
 #[cfg(test)]
 mod group_tests;
 mod guarded_variants;
+mod integer_registers;
 mod loops;
 mod memory;
 mod options;

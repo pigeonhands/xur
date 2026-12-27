@@ -18,7 +18,7 @@
 
 use xur_bytecode::{Function, InstKind, IntKind, LitElem, PrimTy, RtType, Terminator};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::FnSource;
 
@@ -58,8 +58,6 @@ pub(crate) fn declared_types(
             _ => Declared::Unknown,
         };
     }
-    // A copy can come before its source's definition in block order (a loop
-    // back edge), so repeat until nothing changes.
     let variants = crate::guarded_variants::guarded_variants(function);
     // What each iterator register goes over, where one `for` loop made it.
     let mut iterables: HashMap<u32, usize> = HashMap::new();
@@ -74,45 +72,24 @@ pub(crate) fn declared_types(
     for iter in reused {
         iterables.remove(&iter);
     }
-    loop {
-        let mut changed = false;
-        let positioned = function.blocks.iter().enumerate().flat_map(|(block, b)| {
-            b.insts
-                .iter()
-                .enumerate()
-                .map(move |(index, inst)| ((block, index), inst))
-        });
-        for (position, inst) in positioned {
-            let variant = variants.get(&position).copied();
-            // A number or pointer copied to be converted by the check that
-            // follows is of the check's type.
-            let (block, index) = position;
-            let insts = &function.blocks[block].insts;
-            if let Some(ty) = converted_copy(insts, index).or_else(|| typed_pointer(insts, index)) {
-                let InstKind::Copy { dst, .. } = &inst.kind else {
-                    unreachable!("only a copy is a converted copy");
-                };
-                changed |= define(&mut types, dst.0 as usize, Declared::Known(ty.clone()));
-                continue;
-            }
-            for (dst, ty) in definition(&inst.kind, &types, source, variant) {
-                changed |= define(&mut types, dst, ty);
-            }
-        }
-        // A `for` loop's item is an element of what the loop goes over.
-        for block in &function.blocks {
-            let Terminator::Next { iter, item, .. } = &block.term else {
-                continue;
-            };
-            let ty = match iterables.get(&iter.0) {
-                Some(iterable) => element(types[*iterable].clone()),
-                None => Declared::Unknown,
-            };
-            changed |= define(&mut types, item.0 as usize, ty);
-        }
-        if !changed {
+    let facts = Facts {
+        function,
+        source,
+        variants,
+        iterables,
+    };
+    let inputs = types.clone();
+    types = facts.solve(inputs.clone(), &HashSet::new());
+    // Where that leaves a list's item without a type, find out which registers
+    // hold integers. An item's type can show another to hold one, so repeat.
+    let mut integers = HashSet::new();
+    while facts.has_unclear_index(&types, &integers) {
+        let found = facts.integers(&types);
+        if found == integers {
             break;
         }
+        types = facts.solve(inputs.clone(), &found);
+        integers = found;
     }
     types
         .into_iter()
@@ -121,6 +98,135 @@ pub(crate) fn declared_types(
             Declared::Unseen | Declared::Unknown => None,
         })
         .collect()
+}
+
+/// A function, and what is known of it whatever its registers' types.
+struct Facts<'a> {
+    function: &'a Function,
+    source: &'a dyn FnSource,
+    /// The variant a payload read reads (see `guarded_variants`).
+    variants: HashMap<(usize, usize), u32>,
+    /// What each iterator register goes over, where one `for` loop made it.
+    iterables: HashMap<u32, usize>,
+}
+
+impl Facts<'_> {
+    /// The types of the registers, starting from those of the `types` of the
+    /// inputs. `integers` are registers known to hold an integer.
+    fn solve(&self, mut types: Vec<Declared>, integers: &HashSet<usize>) -> Vec<Declared> {
+        let Self {
+            function,
+            source,
+            variants,
+            iterables,
+        } = self;
+        // A copy can come before its source's definition in block order (a loop
+        // back edge), so repeat until nothing changes.
+        loop {
+            let mut changed = false;
+            let positioned = function.blocks.iter().enumerate().flat_map(|(block, b)| {
+                b.insts
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, inst)| ((block, index), inst))
+            });
+            for (position, inst) in positioned {
+                let variant = variants.get(&position).copied();
+                // A number or pointer copied to be converted by the check that
+                // follows is of the check's type.
+                let (block, index) = position;
+                let insts = &function.blocks[block].insts;
+                if let Some(ty) =
+                    converted_copy(insts, index).or_else(|| typed_pointer(insts, index))
+                {
+                    let InstKind::Copy { dst, .. } = &inst.kind else {
+                        unreachable!("only a copy is a converted copy");
+                    };
+                    changed |= define(&mut types, dst.0 as usize, Declared::Known(ty.clone()));
+                    continue;
+                }
+                for (dst, ty) in definition(&inst.kind, &types, *source, variant, integers) {
+                    changed |= define(&mut types, dst, ty);
+                }
+            }
+            // A `for` loop's item is an element of what the loop goes over.
+            for block in &function.blocks {
+                let Terminator::Next { iter, item, .. } = &block.term else {
+                    continue;
+                };
+                let ty = match iterables.get(&iter.0) {
+                    Some(iterable) => element(types[*iterable].clone()),
+                    None => Declared::Unknown,
+                };
+                changed |= define(&mut types, item.0 as usize, ty);
+            }
+            if !changed {
+                return types;
+            }
+        }
+    }
+
+    /// Whether an item is read from a list or `bytes` by an index that isn't
+    /// known to be an integer.
+    fn has_unclear_index(&self, types: &[Declared], integers: &HashSet<usize>) -> bool {
+        let mut insts = self.function.blocks.iter().flat_map(|block| &block.insts);
+        insts.any(|inst| {
+            let InstKind::Index { base, index, .. } = &inst.kind else {
+                return false;
+            };
+            let index = index.0 as usize;
+            is_collection(&types[base.0 as usize])
+                && !is_integer(&types[index])
+                && !integers.contains(&index)
+        })
+    }
+
+    /// The registers that hold only integers, going by the `types` found.
+    fn integers(&self, types: &[Declared]) -> HashSet<usize> {
+        let nothing_more = HashSet::new();
+        let ranges = self.ranges();
+        crate::integer_registers::integer_registers(
+            self.function,
+            |input| is_integer(&types[input]),
+            |inst| {
+                let defined = definition(inst, types, self.source, None, &nothing_more);
+                defined.iter().all(|(_, ty)| is_integer(ty))
+            },
+            |iter| {
+                self.iterables.get(&iter.0).is_some_and(|iterable| {
+                    ranges.contains(iterable) || is_integer(&element(types[*iterable].clone()))
+                })
+            },
+        )
+    }
+
+    /// The registers that hold only ranges.
+    fn ranges(&self) -> HashSet<usize> {
+        let mut ranges = HashSet::new();
+        let mut others = HashSet::new();
+        for inst in self.function.blocks.iter().flat_map(|block| &block.insts) {
+            let kind = match &inst.kind {
+                InstKind::Range { .. } => &mut ranges,
+                _ => &mut others,
+            };
+            kind.extend(defined_registers(&inst.kind));
+        }
+        let inputs = (self.function.captures + self.function.params) as usize;
+        ranges.retain(|reg| *reg >= inputs && !others.contains(reg));
+        ranges
+    }
+}
+
+fn is_integer(ty: &Declared) -> bool {
+    matches!(ty, Declared::Known(RtType::Prim(PrimTy::Int(_))))
+}
+
+/// Whether a value of type `ty` gives an item for an integer index.
+fn is_collection(ty: &Declared) -> bool {
+    matches!(
+        ty,
+        Declared::Known(RtType::List(_) | RtType::Prim(PrimTy::Bytes))
+    )
 }
 
 /// The number type the copy at `index` of `insts` is converted to: that of
@@ -243,12 +349,14 @@ fn list_of(items: impl Iterator<Item = Declared>) -> Declared {
 }
 
 /// The registers `inst` defines, each with the declared type it gives it.
-/// Instructions with no rule here give theirs `Unknown`.
+/// Instructions with no rule here give theirs `Unknown`. `integers` are
+/// registers that hold an integer, though of what type isn't known.
 fn definition(
     inst: &InstKind,
     types: &[Declared],
     source: &dyn FnSource,
     variant: Option<u32>,
+    integers: &HashSet<usize>,
 ) -> Vec<(usize, Declared)> {
     let of = |reg: &xur_bytecode::Reg| types[reg.0 as usize].clone();
     let known = |ty: Option<RtType>| match ty {
@@ -305,7 +413,9 @@ fn definition(
             let ty = match (of(base), of(index)) {
                 (Declared::Unseen, _) | (_, Declared::Unseen) => Declared::Unseen,
                 // An element: the index is an integer, not a range.
-                (collection, Declared::Known(RtType::Prim(PrimTy::Int(_)))) => element(collection),
+                (collection, at) if is_integer(&at) || integers.contains(&(index.0 as usize)) => {
+                    element(collection)
+                }
                 _ => Declared::Unknown,
             };
             (dst.0 as usize, ty)
