@@ -13,6 +13,8 @@ fn cell_int_kind(kind: CellKind) -> Option<IntKind> {
         CellKind::U16 => Some(IntKind::U16),
         CellKind::U32 => Some(IntKind::U32),
         CellKind::U64 => Some(IntKind::U64),
+        CellKind::Isize => Some(IntKind::Isize),
+        CellKind::Usize => Some(IntKind::Usize),
         CellKind::F32
         | CellKind::F64
         | CellKind::Bool
@@ -50,9 +52,11 @@ pub(super) unsafe fn rebuild_value(raw: i64, tag: u32) -> Value {
             IntKind::I8 | IntKind::U8 => 1,
             IntKind::I16 | IntKind::U16 => 2,
             IntKind::I32 | IntKind::U32 => 4,
-            IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize => 8,
+            IntKind::I64 | IntKind::U64 => 8,
+            IntKind::Isize => return Value::Int(IntValue::Isize(raw as isize)),
+            IntKind::Usize => return Value::Int(IntValue::Usize(raw as usize)),
         };
-        return Value::Int(xur_runtime::IntValue::wrap(value, int.is_signed(), bytes));
+        return Value::Int(IntValue::wrap(value, int.is_signed(), bytes));
     }
     match kind {
         CellKind::F32 => Value::Float(xur_runtime::FloatValue::F32(
@@ -71,7 +75,9 @@ pub(super) unsafe fn rebuild_value(raw: i64, tag: u32) -> Value {
         | CellKind::U8
         | CellKind::U16
         | CellKind::U32
-        | CellKind::U64 => unreachable!("integer kinds are rebuilt above"),
+        | CellKind::U64
+        | CellKind::Isize
+        | CellKind::Usize => unreachable!("integer kinds are rebuilt above"),
     }
 }
 
@@ -105,11 +111,9 @@ fn native_bits(value: &Value, kind: CellKind) -> Option<i64> {
         (Value::Int(int), kind) => {
             let held = cell_int_kind(kind)?;
             let same = match int.kind() {
-                _ if int.is_untyped() => {
-                    xur_runtime::IntValue::as_type(int.to_i128(), held).is_some()
-                }
-                IntKind::Isize => held == IntKind::I64,
-                IntKind::Usize => held == IntKind::U64,
+                _ if int.is_untyped() => IntValue::as_type(int.to_i128(), held).is_some(),
+                IntKind::Isize => matches!(held, IntKind::I64 | IntKind::Isize),
+                IntKind::Usize => matches!(held, IntKind::U64 | IntKind::Usize),
                 own => own == held,
             };
             same.then(|| int.to_i128() as i64)
@@ -163,8 +167,7 @@ pub(super) fn write_native_result(
         .unwrap_or_else(|| panic!("jit: no result kind {result_kind}"));
     let bits = match (declared, &value) {
         (Some(declared), Value::Int(int)) => {
-            xur_runtime::IntValue::as_type(int.to_i128(), declared)
-                .map(|converted| converted.to_i128() as i64)
+            IntValue::as_type(int.to_i128(), declared).map(|converted| converted.to_i128() as i64)
         }
         (Some(_), _) => None,
         (None, value) => native_bits(value, kind),

@@ -436,7 +436,7 @@ impl Helper {
         use AbiTy::*;
         match self {
             Helper::RegI64 | Helper::RegF64 | Helper::RegValuePtr => &[Ptr, I32],
-            Helper::ReturnInt => &[Ptr, I64, I32, I8],
+            Helper::ReturnInt => &[Ptr, I64, I32],
             Helper::ReturnFloat => &[Ptr, F64],
             Helper::ReturnUntypedInt => &[Ptr, I64],
             Helper::ReturnF32 => &[Ptr, F32],
@@ -625,6 +625,28 @@ pub enum CellKind {
     /// An integer literal that has no type yet (`IntValue::Untyped` in the
     /// VM), as its `i64` bits.
     UntypedInt,
+    /// An integer of this type. Compiled code computes with one as with an
+    /// `i64` or a `u64`, and only passes it on as what it is.
+    Isize,
+    Usize,
+}
+
+impl CellKind {
+    /// The kind of a cell that holds an integer of type `kind`.
+    pub fn of_int(kind: IntKind) -> Self {
+        match kind {
+            IntKind::I8 => Self::I8,
+            IntKind::I16 => Self::I16,
+            IntKind::I32 => Self::I32,
+            IntKind::I64 => Self::I64,
+            IntKind::Isize => Self::Isize,
+            IntKind::U8 => Self::U8,
+            IntKind::U16 => Self::U16,
+            IntKind::U32 => Self::U32,
+            IntKind::U64 => Self::U64,
+            IntKind::Usize => Self::Usize,
+        }
+    }
 }
 
 /// What a helper is asked to write its result as: the `result_kind` it takes.

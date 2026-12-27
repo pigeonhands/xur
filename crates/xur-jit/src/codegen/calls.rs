@@ -199,12 +199,7 @@ pub(super) fn marshal_trampoline_args(
         };
         b.ins()
             .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
-        let tag = if ctx.untyped_ints.contains(&(arg.0 as usize)) {
-            CellKind::UntypedInt as u32
-        } else {
-            arg_ty.tag()
-        };
-        let tag = b.ins().iconst(types::I32, tag as i64);
+        let tag = emit_cell_kind(b, ctx, *arg);
         b.ins()
             .stack_store(ctx.ptr_ty, tag, kinds_slot, (i * 4) as i32);
     }
@@ -212,6 +207,37 @@ pub(super) fn marshal_trampoline_args(
         b.ins().stack_addr(ctx.ptr_ty, args_slot, 0),
         b.ins().stack_addr(ctx.ptr_ty, kinds_slot, 0),
     )
+}
+
+/// The [`CellKind`] of the value `reg` holds now.
+fn emit_cell_kind(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, reg: Reg) -> Value {
+    let ty = ctx.ty(reg);
+    let kind = if ctx.untyped_ints.contains(&(reg.0 as usize)) {
+        CellKind::UntypedInt
+    } else if computed_kind(ty).is_none() {
+        ty.cell_kind()
+    } else {
+        match ctx.word_kinds.kind(reg) {
+            WordKind::Known(kind) => CellKind::of_int(kind),
+            WordKind::Unknown => ty.cell_kind(),
+            WordKind::Changing => {
+                // Held as an `IntKind`: one of the two its native type has.
+                let held = b.use_var(ctx.changing_kinds[&(reg.0 as usize)]);
+                let (word, size) = match ty {
+                    NativeTy::U64 => (IntKind::U64, IntKind::Usize),
+                    _ => (IntKind::I64, IntKind::Isize),
+                };
+                let is_size = b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, held, i64::from(size as u32));
+                let tag = |kind| i64::from(CellKind::of_int(kind) as u32);
+                let size = b.ins().iconst(types::I32, tag(size));
+                let word = b.ins().iconst(types::I32, tag(word));
+                return b.ins().select(is_size, size, word);
+            }
+        }
+    };
+    b.ins().iconst(types::I32, i64::from(kind as u32))
 }
 
 /// Marshals `n` field-name `Symbol` ids into a stack slot of `n` `u32`s

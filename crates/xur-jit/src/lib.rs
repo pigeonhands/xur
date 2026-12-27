@@ -1007,7 +1007,7 @@ mod tests {
     extern "C" fn test_reg_i64(frame: *mut u8, reg: u32) -> i64 {
         unsafe { *(frame as *const i64).add(reg as usize) }
     }
-    extern "C" fn test_return_int(out: *mut u8, bits: i64, _byte_width: u32, _signed: u8) {
+    extern "C" fn test_return_int(out: *mut u8, bits: i64, _kind: u32) {
         unsafe { *(out as *mut i64) = bits }
     }
     // These arithmetic tests never hit the error path (proven against a real

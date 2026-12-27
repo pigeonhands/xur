@@ -237,14 +237,14 @@ pub(super) fn emit_native_binary(
         NativeTy::U8 => IntKind::U8,
         NativeTy::U16 => IntKind::U16,
         NativeTy::U32 => IntKind::U32,
-        NativeTy::U64 => match ctx.unsigned_64_kinds.kind(typed) {
-            UnsignedKind::Known(kind) => kind,
-            UnsignedKind::Changing => {
+        NativeTy::U64 => match ctx.word_kinds.kind(typed) {
+            WordKind::Known(kind) => kind,
+            WordKind::Changing => {
                 ctx.named_kind = ctx.changing_kinds.get(&(typed.0 as usize)).copied();
                 IntKind::U64
             }
             // Analysis lets only a literal that fits through here.
-            UnsignedKind::Unknown => IntKind::U64,
+            WordKind::Unknown => IntKind::U64,
         },
         NativeTy::I64 => IntKind::I64,
         NativeTy::F32 | NativeTy::F64 | NativeTy::Bool | NativeTy::Unit | NativeTy::Heap => {

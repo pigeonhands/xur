@@ -131,9 +131,12 @@ pub(crate) fn build_wrapper(
                 .call(helpers.get(Helper::ReturnUntypedInt), &[out, value]);
         } else {
             let bits = extend_to_i64(&mut b, value, ret_ty);
-            let bw = b.ins().iconst(types::I32, ret_ty.byte_width() as i64);
-            let signed = b.ins().iconst(types::I8, ret_ty.is_signed() as i64);
-            b.ins().call(ret_int_ref, &[out, bits, bw, signed]);
+            let kind = match analysis.returned_kind {
+                Some(kind) => CellKind::of_int(kind),
+                None => ret_ty.cell_kind(),
+            };
+            let kind = b.ins().iconst(types::I32, i64::from(kind as u32));
+            b.ins().call(ret_int_ref, &[out, bits, kind]);
         }
         b.ins().return_(&[]);
 

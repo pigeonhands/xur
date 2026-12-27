@@ -423,3 +423,54 @@ differential!(
     }
     fn main() { std::io::println("{} {}", count(10), accumulate(3)); }"#
 );
+
+differential!(
+    a_usize_and_an_isize_leave_compiled_code_as_what_they_are,
+    ["f", "size_of_it"],
+    "usize isize u64 i64 isize i64 [3, 3] usize usize Pair { a: 3, b: 4 } usize\n",
+    r#"
+    use std::any::type_of;
+    struct Pair { a: usize, b: isize }
+    #[jit(always)]
+    fn size_of_it(n: usize) -> usize { n }
+    #[jit(always)]
+    fn f(a: usize, b: isize) {
+        let sizes: [usize] = [];
+        sizes.push(a);
+        sizes.push(a);
+        let copy = a;
+        let pair = Pair { a: a, b: b };
+        std::io::println("{} {} {} {} {} {} {} {} {} {} {}", type_of(a), type_of(b),
+            type_of(a + 1), type_of(b + 1), type_of(~b), type_of(b * 2), sizes,
+            type_of(copy), type_of(size_of_it(a)), pair, type_of(pair.a));
+    }
+    fn main() { f(3, 4); }"#
+);
+
+differential!(
+    a_usize_variable_that_is_added_to_stays_one,
+    ["main::closure#0", "main::closure#1", "total"],
+    "300 usize usize usize 300 isize\n",
+    r#"
+    use std::any::type_of;
+    #[jit(always)]
+    fn total(n: i64) -> usize {
+        let sum: usize = 0;
+        let i = 0;
+        while i < n { sum = sum + 1; i = i + 1; }
+        sum
+    }
+    fn main() {
+        let size: usize = 0;
+        let step: isize = 0;
+        let kinds = [];
+        let bump = || { size = size + 1; if size == 300 { kinds.push(type_of(size)); } size };
+        let back = |by| { step = step + by; step };
+        let last = bump();
+        let i = 1;
+        while i < 300 { last = bump(); back(1); i = i + 1; }
+        let steps = back(1);
+        std::io::println("{} {} {} {} {} {}", last, type_of(last), kinds[0],
+            type_of(total(5)), steps, type_of(steps));
+    }"#
+);

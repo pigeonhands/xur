@@ -28,7 +28,7 @@ use xur_bytecode::DefRef;
 use xur_bytecode::IntKind;
 use xur_jit::{CellKind, ResultKind, ScalarConst};
 use xur_resolve::{DefId, NativeTypeId};
-use xur_runtime::{Record, RunResult, RuntimeError, Value};
+use xur_runtime::{IntValue, Record, RunResult, RuntimeError, Value};
 use xur_span::{Span, Symbol};
 
 /// The runtime helpers available to compiled code, by name and address.

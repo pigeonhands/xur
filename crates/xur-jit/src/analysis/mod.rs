@@ -13,14 +13,14 @@ mod infer;
 mod kernel;
 mod native_ty;
 pub(crate) mod session;
-mod unsigned_kinds;
+mod word_kinds;
 
 use call_types::*;
 pub(crate) use declared_results::DeclaredInt;
 use infer::*;
 pub(crate) use kernel::*;
 pub(crate) use native_ty::*;
-pub(crate) use unsigned_kinds::{DefinedKind, UnsignedKind, UnsignedKinds};
+pub(crate) use word_kinds::{DefinedKind, WordKind, WordKinds, computed_kind};
 
 use std::collections::{HashMap, HashSet};
 
@@ -112,7 +112,9 @@ pub(crate) struct Analysis {
     /// The value of each register that only ever holds one integer literal.
     pub(crate) int_literals: HashMap<usize, i64>,
     /// Which of `u64` and `usize` each `u64` register holds.
-    pub(crate) unsigned_64_kinds: UnsignedKinds,
+    pub(crate) word_kinds: WordKinds,
+    /// The type of the 64-bit integer the function returns, if it does.
+    pub(crate) returned_kind: Option<IntKind>,
     /// Whether the function, written without `-> T`, returns an untyped
     /// integer.
     pub(crate) returns_untyped: bool,
@@ -385,7 +387,7 @@ pub(crate) fn analyze_with_captures(
         .collect();
     let maybe_untyped =
         maybe_untyped_registers(function, &untyped_inputs, &casts, &declared, &mut results);
-    let unsigned_64_kinds = UnsignedKinds::of(function, &types, &casts, &declared);
+    let word_kinds = WordKinds::of(function, &types, &casts, &declared);
 
     // Type-level checks over every operation.
     for block in &function.blocks {
@@ -431,7 +433,7 @@ pub(crate) fn analyze_with_captures(
                         })
                         && [lhs, rhs].into_iter().all(|operand| {
                             untyped_ints.contains(&(operand.0 as usize))
-                                || unsigned_64_kinds.kind(*operand) == UnsignedKind::Unknown
+                                || word_kinds.kind(*operand) == WordKind::Unknown
                         })
                     {
                         return Err(mixed());
@@ -876,7 +878,8 @@ pub(crate) fn analyze_with_captures(
         },
         untyped_ints,
         int_literals,
-        unsigned_64_kinds,
+        returned_kind: word_kinds::returned_kind(function, &word_kinds, ret),
+        word_kinds,
         returns_untyped,
         declared_results,
         field_accesses,

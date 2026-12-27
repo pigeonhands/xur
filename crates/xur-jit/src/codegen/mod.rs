@@ -57,7 +57,8 @@ use xur_span::Symbol;
 
 use crate::abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
 use crate::analysis::{
-    Analysis, Cast, CastTarget, DeclaredInt, DefinedKind, NativeTy, UnsignedKind, UnsignedKinds,
+    Analysis, Cast, CastTarget, DeclaredInt, DefinedKind, NativeTy, WordKind, WordKinds,
+    computed_kind,
 };
 use crate::loops::RangeLoops;
 use crate::param_checks::{ArgCheck, CallArgs};
@@ -180,16 +181,20 @@ impl HelperRefs {
     }
 }
 
-/// The variables that hold which of `u64` and `usize` each register that
-/// changes between them holds. A parameter starts as the type it is declared.
+/// The variables that hold which 64-bit integer type (`u64` or `usize`, `i64`
+/// or `isize`) each register that changes between two holds, as its
+/// [`IntKind`].
 fn declare_changing_kinds(
     b: &mut FunctionBuilder,
-    function: &Function,
-    kinds: &UnsignedKinds,
+    types: &[NativeTy],
+    kinds: &WordKinds,
 ) -> HashMap<usize, Variable> {
     let mut changing = HashMap::new();
     for reg in kinds.changing() {
-        let kind = UnsignedKinds::parameter(function, reg).unwrap_or(IntKind::U64);
+        let kind = kinds
+            .input(reg)
+            .or(computed_kind(types[reg]))
+            .unwrap_or(IntKind::I64);
         let held = b.declare_var(types::I32);
         let tag = int_kind_tag(b, kind);
         b.def_var(held, tag);
@@ -198,8 +203,8 @@ fn declare_changing_kinds(
     changing
 }
 
-/// Notes which of `u64` and `usize` the register `inst` writes holds now, if
-/// it is one that changes between them.
+/// Notes which 64-bit integer type the register `inst` writes holds now, if
+/// it is one that changes between two.
 fn emit_changed_kind(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, inst: &InstKind) {
     let (InstKind::Copy { dst, .. } | InstKind::Unary { dst, .. } | InstKind::Binary { dst, .. }) =
         inst
@@ -209,13 +214,17 @@ fn emit_changed_kind(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, inst: &InstKind
     let Some(&held) = ctx.changing_kinds.get(&(dst.0 as usize)) else {
         return;
     };
-    let tag = match UnsignedKinds::defined(ctx.casts, inst) {
+    let tag = match WordKinds::defined(ctx.casts, inst) {
         Some(DefinedKind::Is(kind)) => int_kind_tag(b, kind),
+        Some(DefinedKind::Computed) => match computed_kind(ctx.ty(*dst)) {
+            Some(kind) => int_kind_tag(b, kind),
+            None => return,
+        },
         Some(DefinedKind::Unchanged) => return,
-        Some(DefinedKind::SameAs(src)) => match ctx.unsigned_64_kinds.kind(src) {
-            UnsignedKind::Known(kind) => int_kind_tag(b, kind),
-            UnsignedKind::Changing => b.use_var(ctx.changing_kinds[&(src.0 as usize)]),
-            UnsignedKind::Unknown => return,
+        Some(DefinedKind::SameAs(src)) => match ctx.word_kinds.kind(src) {
+            WordKind::Known(kind) => int_kind_tag(b, kind),
+            WordKind::Changing => b.use_var(ctx.changing_kinds[&(src.0 as usize)]),
+            WordKind::Unknown => return,
         },
         None => return,
     };
@@ -313,7 +322,7 @@ struct InnerCtx<'a> {
     /// The value of each register that is one integer literal.
     int_literals: &'a HashMap<usize, i64>,
     /// Which of `u64` and `usize` each `u64` register holds.
-    unsigned_64_kinds: &'a UnsignedKinds,
+    word_kinds: &'a WordKinds,
     /// Which of the two each register that changes between them holds now, as
     /// an integer type's tag.
     changing_kinds: &'a HashMap<usize, Variable>,
@@ -613,7 +622,7 @@ pub(crate) fn build_inner(
                 }
             }
         }
-        let changing_kinds = declare_changing_kinds(&mut b, function, &analysis.unsigned_64_kinds);
+        let changing_kinds = declare_changing_kinds(&mut b, &analysis.types, &analysis.word_kinds);
         // A loop reads the stop request each time round, at the block its
         // backward jump lands on, and raises as the interpreter does at that
         // jump. A function with no loop is stopped where it is entered.
@@ -651,7 +660,7 @@ pub(crate) fn build_inner(
             }),
             untyped_ints: &analysis.untyped_ints,
             int_literals: &analysis.int_literals,
-            unsigned_64_kinds: &analysis.unsigned_64_kinds,
+            word_kinds: &analysis.word_kinds,
             changing_kinds: &changing_kinds,
             named_kind: None,
             declared: None,

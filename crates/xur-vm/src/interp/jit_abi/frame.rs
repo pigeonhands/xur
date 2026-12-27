@@ -28,21 +28,14 @@ pub(super) extern "C" fn reg_f64(frame: *mut u8, reg: u32) -> f64 {
     }
 }
 
-/// Writes `Ok(Value::Int(..))` of the given width and signedness into the
-/// uninitialized result slot. `bits` is the inner result sign/zero-extended
-/// to i64; `byte_width` ∈ {1,2,4,8} and `signed` pick the `IntValue` variant
-/// (via `IntValue::wrap` — so width-8 `usize`/`isize` box as `U64`/`I64`,
-/// matching the interpreter's own arithmetic).
-pub(super) extern "C" fn return_int(out: *mut u8, bits: i64, byte_width: u32, signed: u8) {
-    let value = if signed != 0 {
-        bits as i128
-    } else {
-        (bits as u64) as i128
-    };
-    let iv = xur_runtime::IntValue::wrap(value, signed != 0, byte_width as u8);
+/// Writes `Ok(Value::Int(..))` into the uninitialized result slot: the
+/// integer in a cell of `bits` marked with the `CellKind` `kind`.
+pub(super) extern "C" fn return_int(out: *mut u8, bits: i64, kind: u32) {
+    // SAFETY: the compiled code marks the cell as an integer, not a pointer.
+    let value = unsafe { rebuild_value(bits, kind) };
     // SAFETY: `out` is the uninitialized `RunResult<Value>` slot the VM set
     // up in `run_compiled`; the compiled code initializes it exactly once.
-    unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Int(iv))) };
+    unsafe { (out as *mut RunResult<Value>).write(Ok(value)) };
 }
 
 /// Writes an untyped integer literal's value into the uninitialized result
