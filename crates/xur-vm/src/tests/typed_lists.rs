@@ -312,3 +312,63 @@ fn a_number_stored_in_a_typed_list_takes_its_type() {
     );
     assert!(body("[i64]", "xs[9] = 7;").is_err());
 }
+
+/// `250 as u8 + item` for the `item` of `list` that `setup` makes: 4 while the
+/// item is a literal with no type of its own, and 260 once it is an `i64`.
+fn added_to_a_u8(setup: &str, item: &str) -> Result<String, String> {
+    run_main(&format!(
+        "{setup} let byte: u8 = 250; io::println(\"{{}}\", byte + {item});"
+    ))
+    .map(|out| out.trim_end().to_owned())
+}
+
+#[test]
+fn integer_literals_in_a_list_are_of_the_type_it_is_given() {
+    let i64_item = Ok("260".to_owned());
+    // Nothing has decided this one yet.
+    assert_eq!(added_to_a_u8("let xs = [1, 10];", "xs[1]"), Ok("4".into()));
+    // An item added or stored decides it, for the items it already has too.
+    assert_eq!(
+        added_to_a_u8("let xs = [1, 10]; xs.push(3);", "xs[1]"),
+        i64_item
+    );
+    assert_eq!(
+        added_to_a_u8("let xs = [1, 10]; xs[0] = 3;", "xs[1]"),
+        i64_item
+    );
+    assert_eq!(
+        added_to_a_u8("let xs = [1, 10]; xs.extend([3, 4]);", "xs[1]"),
+        i64_item
+    );
+    // The first item of an empty list, and those beside a typed one.
+    assert_eq!(
+        added_to_a_u8("let xs = []; xs.push(10);", "xs[0]"),
+        i64_item
+    );
+    assert_eq!(
+        added_to_a_u8("let n: i64 = 3; let xs = [n, 10];", "xs[1]"),
+        i64_item
+    );
+    // Lists in a list are typed with it.
+    assert_eq!(added_to_a_u8("let xs = [[10], [2]];", "xs[0][0]"), i64_item);
+    // An untyped list holds what it is given.
+    assert_eq!(
+        added_to_a_u8("let xs = [10, \"a\"];", "xs[0]"),
+        Ok("4".into())
+    );
+}
+
+#[test]
+fn every_item_of_a_list_is_of_one_type() {
+    assert_eq!(
+        run("fn add(n: _) { let byte: u8 = 250; byte + n }
+             fn main() {
+                 let xs = [10, 10];
+                 xs.push(10);
+                 let sum = 0;
+                 for x in xs { sum = add(x); }
+                 std::io::println(\"{}\", sum);
+             }"),
+        Ok("260\n".into())
+    );
+}

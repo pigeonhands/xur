@@ -422,7 +422,7 @@ impl Interp<'_> {
             InstKind::List { dst, items, elem } => {
                 let items = frame.values(items);
                 let value = match elem {
-                    LitElem::Items => Value::list_with(self.infer_elem(&items), items),
+                    LitElem::Items => self.list_of(items),
                     LitElem::Ints => Value::list(items),
                     LitElem::Written(elem) => self.typed_list(items, elem)?,
                 };

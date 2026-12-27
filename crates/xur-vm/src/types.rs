@@ -318,10 +318,12 @@ impl Interp<'_> {
         match self.list_elem(list) {
             ListElem::Untyped => Ok(item),
             ListElem::Unset => {
+                let mut item = item;
                 let elem = match self.elem_type_of(&item) {
                     Some(ty) => ListElem::Typed(Arc::new(ty)),
                     None => ListElem::Untyped,
                 };
+                give_integers_a_width(&elem, std::slice::from_mut(&mut item));
                 lock(list).elem = elem;
                 Ok(item)
             }
@@ -361,7 +363,8 @@ impl Interp<'_> {
 
     /// The element type of `list`, decided from its items if it wasn't yet:
     /// the type they all have, or untyped if they differ. An empty list
-    /// stays undecided.
+    /// stays undecided. Integer literals among the items become the integers
+    /// the list is then said to hold.
     pub(crate) fn list_elem(&self, list: &Arc<Mutex<ListData>>) -> ListElem {
         let items = {
             let mut data = lock(list);
@@ -374,13 +377,24 @@ impl Interp<'_> {
             data.items.clone()
         };
         let elem = self.infer_elem(&items);
-        lock(list).elem = elem.clone();
+        // In place: another thread may have changed the items meanwhile.
+        let mut data = lock(list);
+        give_integers_a_width(&elem, &mut data.items);
+        data.elem = elem.clone();
         elem
+    }
+
+    /// A list of `items`, of the type they all have, or untyped if they
+    /// differ.
+    pub(crate) fn list_of(&self, mut items: Vec<Value>) -> Value {
+        let elem = self.infer_elem(&items);
+        give_integers_a_width(&elem, &mut items);
+        Value::list_with(elem, items)
     }
 
     /// The type all of `items` have, exactly (numbers of one width), or
     /// untyped if they differ.
-    pub(crate) fn infer_elem(&self, items: &[Value]) -> ListElem {
+    fn infer_elem(&self, items: &[Value]) -> ListElem {
         let Some(first) = items.first() else {
             return ListElem::Unset;
         };
@@ -448,6 +462,25 @@ impl Interp<'_> {
                 Value::Fn(_) | Value::NativeFn(_) | Value::Closure(_) | Value::Ctor(_),
             ) => true,
             _ => self.has_type(value, ty),
+        }
+    }
+}
+
+/// Makes each integer literal among `items`, which go into a list of `elem`s,
+/// an integer of that type. A literal left without one would take the type of
+/// whatever it is used with, though the list says it has its own.
+fn give_integers_a_width(elem: &ListElem, items: &mut [Value]) {
+    let ListElem::Typed(ty) = elem else {
+        return;
+    };
+    let RtType::Prim(PrimTy::Int(kind)) = **ty else {
+        return;
+    };
+    for item in items {
+        if let Value::Int(int @ IntValue::Untyped(_)) = item
+            && let Some(typed) = IntValue::as_type(int.to_i128(), kind)
+        {
+            *int = typed;
         }
     }
 }
