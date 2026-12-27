@@ -233,24 +233,41 @@ impl Interp<'_> {
     }
 
     pub(crate) fn has_type(&self, value: &Value, ty: &RtType) -> bool {
+        self.matches_type::<true>(value, ty)
+    }
+
+    /// Whether `value` is of the type `ty` as it is. Changes nothing, so a list
+    /// whose type isn't decided yet is no `[T]`, unlike for
+    /// [`has_type`](Self::has_type).
+    #[cfg(feature = "jit")]
+    pub(crate) fn has_type_already(&self, value: &Value, ty: &RtType) -> bool {
+        self.matches_type::<false>(value, ty)
+    }
+
+    /// [`has_type`](Self::has_type), or without `DECIDE`,
+    /// [`has_type_already`](Self::has_type_already).
+    fn matches_type<const DECIDE: bool>(&self, value: &Value, ty: &RtType) -> bool {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(p), v) => Self::prim_matches(*p, v),
             (RtType::Unit, Value::Unit)
             | (RtType::Ptr(_), Value::Ptr(_) | Value::ForeignPtr(_)) => true,
-            (RtType::List(want), Value::List(list)) => self.list_has_type(list, want),
+            (RtType::List(want), Value::List(list)) => {
+                (DECIDE || **want == RtType::Any || !is_undecided(list))
+                    && self.list_has_type(list, want)
+            }
             (RtType::Tuple(tys), Value::Tuple(items)) => {
                 tys.len() == items.len()
                     && tys
                         .iter()
                         .zip(items.iter())
-                        .all(|(ty, item)| self.has_type(item, ty))
+                        .all(|(ty, item)| self.matches_type::<DECIDE>(item, ty))
             }
             (RtType::Adt { def, args, .. }, Value::Adt(adt)) => {
                 // A struct's constructor is its type, so that case needs no
                 // lookup; a variant's type is its parent enum.
                 let same_type = adt.ctor == *def || self.ctor_facts(adt.ctor).ty == *def;
-                same_type && (args.is_empty() || self.fields_have_type_args(adt, args))
+                same_type && (args.is_empty() || self.fields_have_type_args::<DECIDE>(adt, args))
             }
             (RtType::Native { id, .. }, Value::Native(object)) => object.ty == *id,
             (RtType::Native { id, .. }, Value::NativeEnum(ne)) => ne.object.ty == *id,
@@ -267,11 +284,15 @@ impl Interp<'_> {
     /// parameters (`Some(T)`'s payload) has that parameter's argument in
     /// `args`. Only bare parameters are checked, so the cost follows the
     /// written type, not the size of the value.
-    fn fields_have_type_args(&self, adt: &xur_runtime::Adt, args: &[RtType]) -> bool {
+    fn fields_have_type_args<const DECIDE: bool>(
+        &self,
+        adt: &xur_runtime::Adt,
+        args: &[RtType],
+    ) -> bool {
         let params = &self.ctor_facts(adt.ctor).field_type_params;
         params.iter().zip(adt.fields.iter()).all(|(param, field)| {
             match param.and_then(|param| args.get(param)) {
-                Some(arg) => self.has_type(field, arg),
+                Some(arg) => self.matches_type::<DECIDE>(field, arg),
                 None => true,
             }
         })
@@ -463,6 +484,27 @@ impl Interp<'_> {
             ) => true,
             _ => self.has_type(value, ty),
         }
+    }
+}
+
+/// Whether the type of `list` isn't decided yet.
+fn is_undecided(list: &Arc<Mutex<ListData>>) -> bool {
+    lock(list).elem == ListElem::Unset
+}
+
+/// The type of `value` as it is, as [`Interp::type_of`] gives it but changing
+/// nothing: a list whose type isn't decided yet is a `[_]`.
+#[cfg(feature = "jit")]
+pub(crate) fn type_already(interp: &Interp<'_>, value: &Value) -> RtType {
+    match value {
+        Value::List(list) if is_undecided(list) => RtType::List(Box::new(RtType::Any)),
+        Value::Tuple(items) => RtType::Tuple(
+            items
+                .iter()
+                .map(|item| type_already(interp, item))
+                .collect(),
+        ),
+        value => interp.type_of(value),
     }
 }
 

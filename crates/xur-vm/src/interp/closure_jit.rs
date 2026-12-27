@@ -20,6 +20,10 @@
 //! - A parameter with a declared type keeps it: the compiled code checks it on
 //!   entry, as an interpreted call does.
 //!
+//! Looking at a value changes nothing: a list of integer literals whose width
+//! isn't decided yet, or an empty list, is a `[_]` here. Deciding it would let
+//! the moment something is compiled change what the program computes.
+//!
 //! None of these is promised by the program (a declared type isn't checked
 //! when a variable is assigned), so every call checks its inputs have the
 //! types some version was compiled for first.
@@ -139,7 +143,7 @@ fn has_input_type(
         // when compiled for an untyped one.
         (Some(held), _) => Some(held) == *ty && is_untyped_int(value) == untyped_int,
         // A heap value: of its type, if compiled for one.
-        (None, Some(ty)) => interp.has_type(value, ty),
+        (None, Some(ty)) => interp.has_type_already(value, ty),
         (None, None) => true,
     }
 }
@@ -154,8 +158,12 @@ fn is_untyped_int(value: &Value) -> bool {
 /// no type to go on (a function).
 fn input_type(interp: &Interp<'_>, value: &Value, declared: Option<&RtType>) -> Option<RtType> {
     scalar_type(value)
-        .or_else(|| declared.filter(|ty| interp.has_type(value, ty)).cloned())
-        .or_else(|| Some(interp.type_of(value)).filter(|ty| *ty != RtType::Any))
+        .or_else(|| {
+            declared
+                .filter(|ty| interp.has_type_already(value, ty))
+                .cloned()
+        })
+        .or_else(|| Some(crate::types::type_already(interp, value)).filter(|ty| *ty != RtType::Any))
 }
 
 impl InputTypes {
