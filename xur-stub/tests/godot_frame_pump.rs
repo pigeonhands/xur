@@ -232,11 +232,8 @@ fn dispatched(loaded_first: bool) -> Option<String> {
         eprintln!("skipping: .NET is not installed");
         return None;
     }
-    let directory = std::env::temp_dir().join(format!(
-        "xur-frame-pump-{}-{loaded_first}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let directory = folder.path();
     std::fs::write(directory.join("GodotSharp.dll"), stand_in()).unwrap();
     let script = directory.join("script.xur");
     let start = "godot::hook_scene_tree();";
@@ -303,7 +300,7 @@ fn stub_main() {{
     host.args(["the_host", "--exact", "--nocapture"])
         .env("LD_PRELOAD", stub_library())
         .env(xur_stub::SCRIPT_PATH_VARIABLE, &script)
-        .env(DIRECTORY_VARIABLE, &directory);
+        .env(DIRECTORY_VARIABLE, directory);
     if loaded_first {
         host.env(LOADED_FIRST_VARIABLE, "1");
     }
@@ -314,7 +311,6 @@ fn stub_main() {{
     assert!(output.status.success(), "{said}");
     assert!(!frame_thread.is_empty(), "{said}");
     assert_eq!(ran_on, frame_thread, "the closure's thread\n{said}");
-    std::fs::remove_dir_all(&directory).unwrap();
     Some(said)
 }
 

@@ -162,10 +162,11 @@ void il2cpp_field_static_set_value(Field *field, void *value) {
 fn has_runtime() -> bool {
     static LOADED: OnceLock<bool> = OnceLock::new();
     *LOADED.get_or_init(|| {
-        let directory =
-            std::env::temp_dir().join(format!("xur-il2cpp-structs-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let library = directory.join("GameAssembly.so");
+        // The stub looks for the file as long as this process runs, so it is
+        // left there, for the next run to write again.
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("il2cpp_struct_fields");
+        std::fs::create_dir_all(&folder).unwrap();
+        let library = folder.join("GameAssembly.so");
         let source = library.with_extension("c");
         let others: String = OTHER_EXPORTS
             .iter()
@@ -178,7 +179,7 @@ fn has_runtime() -> bool {
             .args(["-shared", "-fPIC", "-o"])
             .args([&library, &source])
             .status();
-        let is_loaded = match compiled {
+        match compiled {
             Ok(status) => {
                 assert!(status.success());
                 let path = CString::new(library.to_str().unwrap()).unwrap();
@@ -191,9 +192,7 @@ fn has_runtime() -> bool {
                 eprintln!("skipping: no C compiler: {error}");
                 false
             }
-        };
-        std::fs::remove_file(source).unwrap();
-        is_loaded
+        }
     })
 }
 

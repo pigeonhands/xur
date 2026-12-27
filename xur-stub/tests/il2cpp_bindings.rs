@@ -102,9 +102,11 @@ void il2cpp_gchandle_free(void *handle) { handles--; }
 /// Compiles the stand-in runtime and loads it; `None` with no C compiler.
 /// Gives where it counts the handles.
 fn load_runtime() -> Option<*const i32> {
-    let directory = std::env::temp_dir().join(format!("xur-il2cpp-types-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let library = directory.join("GameAssembly.so");
+    // The stub looks for the file as long as this process runs, so it is
+    // left there, for the next run to write again.
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("il2cpp_bindings");
+    std::fs::create_dir_all(&folder).unwrap();
+    let library = folder.join("GameAssembly.so");
     let source = library.with_extension("c");
     let others: String = OTHER_EXPORTS
         .iter()
@@ -115,7 +117,6 @@ fn load_runtime() -> Option<*const i32> {
         .args(["-shared", "-fPIC", "-O1", "-o"])
         .args([&library, &source])
         .status();
-    std::fs::remove_file(source).unwrap();
     match compiled {
         Ok(status) => assert!(status.success()),
         Err(error) => {

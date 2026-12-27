@@ -201,11 +201,10 @@ fn the_host() {
 /// Runs a host whose script polls `loaded()`, and checks that the script
 /// left the runtime alone until it had started, and then got it.
 fn poll_from_the_start(starts_at_once: bool) {
-    let directory = std::env::temp_dir().join(format!(
-        "xur-il2cpp-start-{}-{starts_at_once}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
+    // Beside the test binary's own folder, so on the same disk: it is linked
+    // to below, not copied.
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let directory = folder.path();
     if !build_runtime(&directory.join("GameAssembly.so")) {
         return;
     }
@@ -279,7 +278,7 @@ fn stub_main() {{
         .args(["the_host", "--exact", "--nocapture"])
         .env("LD_PRELOAD", stub_library())
         .env(xur_stub::SCRIPT_PATH_VARIABLE, &script)
-        .env(DIRECTORY_VARIABLE, &directory)
+        .env(DIRECTORY_VARIABLE, directory)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -295,7 +294,6 @@ fn stub_main() {{
         1,
         "{stderr}"
     );
-    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// The scripts are compiled, and polling, before the game loads its binary,

@@ -1,28 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use xur_resolve::Program;
 use xur_span::MemoryFileLoader;
 
 use crate::{compile_scripts_from, make_registry, resolve_from_dir};
 
-// A fresh, empty temp directory unique to this test call, nested under one
-// per-process parent so all test scratch dirs live in a single place.
-fn unique_tmp() -> PathBuf {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir()
-        .join(format!("xur-stub-test-{}", std::process::id()))
-        .join(n.to_string());
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn resolve_from_dir_cases() {
-    let dir = unique_tmp();
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().to_path_buf();
 
     // Nothing configured -> error naming the options.
     let err = resolve_from_dir(&dir).unwrap_err();
@@ -51,8 +38,6 @@ fn resolve_from_dir_cases() {
     assert!(resolve_from_dir(&dir).unwrap_err().contains("empty"));
     std::fs::write(&pointer, "/no/such/path/here").unwrap();
     assert!(resolve_from_dir(&dir).unwrap_err().contains("not found"));
-
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // The project root of every script the stub runs is the directory it was
@@ -72,7 +57,8 @@ fn scripts_use_files_from_the_directory_given() {
     };
 
     // With a `main.xur`, it alone is run and the others are its modules.
-    let dir = unique_tmp();
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().to_path_buf();
     std::fs::create_dir_all(dir.join("ui")).unwrap();
     std::fs::write(
         dir.join("main.xur"),
@@ -91,11 +77,11 @@ fn scripts_use_files_from_the_directory_given() {
         project_roots(&dir.join("main.xur")),
         [(dir.join("main.xur"), dir.clone())]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 
     // Without one, every script of the directory is run, each a program
     // of its own with the directory as its root.
-    let dir = unique_tmp();
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().to_path_buf();
     std::fs::write(
         dir.join("first.xur"),
         "use ::second;\nfn main() { second::f(); }",
@@ -113,7 +99,6 @@ fn scripts_use_files_from_the_directory_given() {
             (dir.join("second.xur"), dir.clone())
         ]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // Only the example tests compile scripts, and most need every default feature.

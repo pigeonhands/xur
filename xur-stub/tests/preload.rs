@@ -19,7 +19,8 @@ fn stub_library() -> PathBuf {
 #[test]
 fn the_constructor_starts_the_stub_in_a_host_it_is_preloaded_into() {
     let library = stub_library();
-    let missing_scripts = std::env::temp_dir().join(format!("no-scripts-{}", std::process::id()));
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let missing_scripts = folder.path().join("no-scripts");
     let output = Command::new("true")
         .env("LD_PRELOAD", &library)
         .env(xur_stub::SCRIPT_PATH_VARIABLE, &missing_scripts)
@@ -35,10 +36,8 @@ fn the_constructor_starts_the_stub_in_a_host_it_is_preloaded_into() {
 /// Whether the stub starts in a program of the file name `program`, with
 /// `XUR_SKIP_LOAD` as given.
 fn starts_in(program: &str, skipped_programs: Option<&str>) -> bool {
-    let folder =
-        std::env::temp_dir().join(format!("xur-skip-load-{}-{program}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let executable = folder.join(program);
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let executable = folder.path().join(program);
     // Copied by another process: one that another test starts meanwhile would
     // inherit this one's open file, and a file open for writing can't be run.
     let copied = Command::new("cp")
@@ -50,13 +49,15 @@ fn starts_in(program: &str, skipped_programs: Option<&str>) -> bool {
     command
         .arg("0")
         .env("LD_PRELOAD", stub_library())
-        .env(xur_stub::SCRIPT_PATH_VARIABLE, folder.join("no-scripts"))
+        .env(
+            xur_stub::SCRIPT_PATH_VARIABLE,
+            folder.path().join("no-scripts"),
+        )
         .env_remove(xur_stub::SKIPPED_PROGRAMS_VARIABLE);
     if let Some(list) = skipped_programs {
         command.env(xur_stub::SKIPPED_PROGRAMS_VARIABLE, list);
     }
     let output = command.output().unwrap();
-    std::fs::remove_dir_all(&folder).unwrap();
     assert!(output.status.success());
     String::from_utf8_lossy(&output.stderr).contains("[xur-stub] init")
 }
@@ -74,7 +75,8 @@ fn the_stub_does_nothing_in_a_listed_program() {
 /// A script's thread that nothing joins, in a script that never returns.
 #[test]
 fn the_error_of_a_thread_nothing_joins_is_logged() {
-    let script = std::env::temp_dir().join(format!("thread-error-{}.xur", std::process::id()));
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let script = folder.path().join("script.xur");
     std::fs::write(
         &script,
         "use std::thread;\n\
@@ -100,7 +102,6 @@ fn the_error_of_a_thread_nothing_joins_is_logged() {
     }
     host.kill().unwrap();
     host.wait().unwrap();
-    std::fs::remove_file(&script).unwrap();
     let last = said.last().map_or("", String::as_str);
     assert!(
         last.starts_with("[xur-stub] error: thread error: "),

@@ -19,8 +19,9 @@ fn stub_library() -> PathBuf {
 
 /// What the stub said up to the compile of a hot function, and whether it had
 /// a thread for compiling then, with `XUR_JIT` as given.
-fn compile_in_a_host(name: &str, xur_jit: Option<&str>) -> (Vec<String>, bool) {
-    let script = std::env::temp_dir().join(format!("jit-thread-{}-{name}.xur", std::process::id()));
+fn compile_in_a_host(xur_jit: Option<&str>) -> (Vec<String>, bool) {
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let script = folder.path().join("script.xur");
     std::fs::write(
         &script,
         "fn step(i: i64) -> i64 { i + 1 }\n\
@@ -57,7 +58,6 @@ fn compile_in_a_host(name: &str, xur_jit: Option<&str>) -> (Vec<String>, bool) {
         .any(|thread| thread.trim() == "xur-jit");
     host.kill().unwrap();
     host.wait().unwrap();
-    std::fs::remove_file(&script).unwrap();
     assert!(
         said.last()
             .is_some_and(|line| line.contains("counted to 5000")),
@@ -72,21 +72,21 @@ fn compiled_step(said: &[String]) -> bool {
 
 #[test]
 fn the_stub_compiles_on_a_thread_of_its_own_by_default() {
-    let (said, has_compile_thread) = compile_in_a_host("default", None);
+    let (said, has_compile_thread) = compile_in_a_host(None);
     assert!(compiled_step(&said), "{said:#?}");
     assert!(has_compile_thread, "{said:#?}");
 }
 
 #[test]
 fn xur_jit_sync_has_the_stub_compile_on_the_calling_thread() {
-    let (said, has_compile_thread) = compile_in_a_host("sync", Some("sync"));
+    let (said, has_compile_thread) = compile_in_a_host(Some("sync"));
     assert!(compiled_step(&said), "{said:#?}");
     assert!(!has_compile_thread, "{said:#?}");
 }
 
 #[test]
 fn xur_jit_off_has_the_stub_compile_nothing() {
-    let (said, has_compile_thread) = compile_in_a_host("off", Some("off"));
+    let (said, has_compile_thread) = compile_in_a_host(Some("off"));
     assert!(!compiled_step(&said), "{said:#?}");
     assert!(!has_compile_thread, "{said:#?}");
 }
