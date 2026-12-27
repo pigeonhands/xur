@@ -69,6 +69,23 @@ pub(super) extern "C" fn binary_heap(
     })
 }
 
+/// The field `field` of `base`: straight from its place in a struct of the
+/// type the instruction with the cache `slot` last met, else by its name.
+fn read_field(
+    interp: &mut Interp,
+    base: &Value,
+    field: xur_span::Symbol,
+    slot: &xur_bytecode::FieldSlot,
+) -> RunResult<Value> {
+    if let Value::Adt(adt) = base
+        && let Some(index) = slot.index_for(adt.ctor)
+        && let Some(value) = adt.fields.get(index)
+    {
+        return Ok(value.clone());
+    }
+    interp.field_filling(base, field, slot)
+}
+
 /// A field/tuple-element read `base.field`, dispatched to `Interp::field` —
 /// which produces the exact error for an unknown field. `sym` is the field
 /// name's interned `Symbol` id; `base` is a borrowed `*const Value`. Result
@@ -79,6 +96,7 @@ pub(super) extern "C" fn field(
     base: *const u8,
     result: *mut i64,
     result_kind: u32,
+    field_slot: *const u8,
     out: *mut u8,
 ) -> u8 {
     guarded(out, 0, || {
@@ -87,7 +105,10 @@ pub(super) extern "C" fn field(
         // frame or spill area — disjoint from the interpreter's own state.
         let interp = unsafe { &mut *(interp as *mut Interp) };
         let base = unsafe { &*(base as *const Value) };
-        match interp.field(base, xur_span::Symbol::from_u32(sym)) {
+        // SAFETY: `field_slot` is the instruction's `FieldSlot`, in the function
+        // the JIT keeps alive as long as its code.
+        let field_slot = unsafe { &*(field_slot as *const xur_bytecode::FieldSlot) };
+        match read_field(interp, base, xur_span::Symbol::from_u32(sym), field_slot) {
             Ok(value) => write_native_result(result, result_kind, value, out),
             Err(e) => {
                 // SAFETY: `out` is the caller's result slot; it returns at once.
@@ -109,13 +130,17 @@ pub(super) extern "C" fn field_heap(
     slot: *mut u8,
     mask: *mut u64,
     bit: u32,
+    field_slot: *const u8,
     out: *mut u8,
 ) -> u8 {
     guarded(out, 0, || {
         // SAFETY: as in `field`.
         let interp = unsafe { &mut *(interp as *mut Interp) };
         let base = unsafe { &*(base as *const Value) };
-        match interp.field(base, xur_span::Symbol::from_u32(sym)) {
+        // SAFETY: `field_slot` is the instruction's `FieldSlot`, in the function
+        // the JIT keeps alive as long as its code.
+        let field_slot = unsafe { &*(field_slot as *const xur_bytecode::FieldSlot) };
+        match read_field(interp, base, xur_span::Symbol::from_u32(sym), field_slot) {
             Ok(value) => {
                 // SAFETY: the JIT passes an owned slot + its mask.
                 unsafe { jit_store_slot(slot, mask, bit, value) };

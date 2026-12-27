@@ -196,13 +196,16 @@ pub(super) fn translate_inst(
             }
         }
         InstKind::Field {
-            dst, base, field, ..
+            dst,
+            base,
+            field,
+            slot,
         } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
                 // The field is itself a heap value: land it in the dst's slot.
-                emit_field_heap(b, ctx, vars, *dst, *base, *field);
+                emit_field_heap(b, ctx, vars, *dst, *base, *field, slot);
             } else {
-                emit_field_native(b, ctx, vars, *dst, *base, *field);
+                emit_field_native(b, ctx, vars, *dst, *base, *field, slot);
             }
         }
         InstKind::Def { dst, def } => {

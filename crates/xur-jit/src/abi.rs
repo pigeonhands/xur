@@ -148,13 +148,15 @@ pub enum Helper {
     BinaryHeap,
     /// A field/tuple-element read `base.field`, dispatched to `Interp::field`,
     /// with a *native* result. `sym` is the field name's interned `Symbol` id;
-    /// `base` is a borrowed `*const Value`. `(interp, sym, base, result,
-    /// result_kind, out) -> ok`.
+    /// `base` is a borrowed `*const Value`, and `field_slot` the instruction's
+    /// `FieldSlot`, its cache of where the field is. `(interp, sym, base,
+    /// result, result_kind, field_slot, out) -> ok`.
     #[strum(serialize = "xur_jit_field")]
     Field,
     /// Like [`Field`](Self::Field) but for an *owned heap* result (a field that
     /// is itself a string/struct): stored into spill slot `*slot` with bit `bit`
-    /// of `*mask` set. `(interp, sym, base, slot, mask, bit, out) -> ok`.
+    /// of `*mask` set. `(interp, sym, base, slot, mask, bit, field_slot, out)
+    /// -> ok`.
     #[strum(serialize = "xur_jit_field_heap")]
     FieldHeap,
     /// Loads the item a `Def` instruction names (a function, constructor,
@@ -460,8 +462,8 @@ impl Helper {
             Helper::IterNextHeap => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Binary => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
-            Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
-            Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr],
+            Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr, Ptr],
             Helper::Def => &[Ptr, I32, I32, Ptr, I32, Ptr],
             Helper::DefHeap => &[Ptr, I32, I32, Ptr, Ptr, I32, Ptr],
             Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],

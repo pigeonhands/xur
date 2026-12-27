@@ -102,14 +102,26 @@ pub(super) fn emit_field_native(
     dst: Reg,
     base: Reg,
     field: Symbol,
+    field_slot: &xur_bytecode::FieldSlot,
 ) {
     let base_ptr = b.use_var(vars[base.0 as usize]);
     let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
     let result_ty = ctx.ty(dst);
     let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
+    let field_slot = b
+        .ins()
+        .iconst(ctx.ptr_ty, std::ptr::from_ref(field_slot) as i64);
     let call = b.ins().call(
         ctx.helper(Helper::Field),
-        &[ctx.interp, sym_v, base_ptr, result_addr, rk_v, ctx.err_out],
+        &[
+            ctx.interp,
+            sym_v,
+            base_ptr,
+            result_addr,
+            rk_v,
+            field_slot,
+            ctx.err_out,
+        ],
     );
     let ok = b.inst_results(call)[0];
     let value = read_native_result(b, ctx, result_slot, result_ty);
@@ -134,6 +146,7 @@ pub(super) fn emit_field_heap(
     dst: Reg,
     base: Reg,
     field: Symbol,
+    field_slot: &xur_bytecode::FieldSlot,
 ) {
     let heap = ctx
         .heap
@@ -143,6 +156,9 @@ pub(super) fn emit_field_heap(
     let slot_ptr = b.use_var(vars[dst.0 as usize]);
     let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
     let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let field_slot = b
+        .ins()
+        .iconst(ctx.ptr_ty, std::ptr::from_ref(field_slot) as i64);
     let call = b.ins().call(
         ctx.helper(Helper::FieldHeap),
         &[
@@ -152,6 +168,7 @@ pub(super) fn emit_field_heap(
             slot_ptr,
             heap.mask,
             bit_v,
+            field_slot,
             ctx.err_out,
         ],
     );
