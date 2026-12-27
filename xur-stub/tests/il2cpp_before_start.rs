@@ -14,10 +14,14 @@
     feature = "il2cpp-unity"
 ))]
 
+mod stub_library;
+
 use std::ffi::{CString, c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+use stub_library::stub_library;
 
 /// Names, for the host process, the directory it shares with its script.
 const DIRECTORY_VARIABLE: &str = "XUR_IL2CPP_START_DIRECTORY";
@@ -125,17 +129,6 @@ void *il2cpp_thread_attach(void *domain) {
 void *il2cpp_thread_current(void) { return attached; }
 void il2cpp_thread_detach(void *thread) { (void)thread; attached = 0; }
 "#;
-
-/// The stub's shared library, in the build's profile directory: the nearest
-/// directory above this test's binary that holds it.
-fn stub_library() -> PathBuf {
-    let test_binary = std::env::current_exe().unwrap();
-    test_binary
-        .ancestors()
-        .map(|directory| directory.join(xur_stub::ELF_LIBRARY_FILE_NAME))
-        .find(|library| library.is_file())
-        .unwrap_or_else(|| panic!("no stub library above {}", test_binary.display()))
-}
 
 /// Builds the stand-in game binary at `library`; false with no C compiler.
 fn build_runtime(library: &Path) -> bool {

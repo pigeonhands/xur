@@ -2,20 +2,12 @@
 //! preloaded into.
 #![cfg(all(target_os = "linux", feature = "init", feature = "jit-background"))]
 
+mod stub_library;
+
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// The stub's shared library, in the build's profile directory: the nearest
-/// directory above this test's binary that holds it.
-fn stub_library() -> PathBuf {
-    let test_binary = std::env::current_exe().unwrap();
-    test_binary
-        .ancestors()
-        .map(|directory| directory.join(xur_stub::ELF_LIBRARY_FILE_NAME))
-        .find(|library| library.is_file())
-        .unwrap_or_else(|| panic!("no stub library above {}", test_binary.display()))
-}
+use stub_library::stub_library;
 
 /// What the stub said up to the compile of a hot function, and whether it had
 /// a thread for compiling then, with `XUR_JIT` as given.

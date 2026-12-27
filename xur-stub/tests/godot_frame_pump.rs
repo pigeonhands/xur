@@ -14,6 +14,8 @@
     feature = "godot"
 ))]
 
+mod stub_library;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -32,6 +34,8 @@ use hao::{
     },
 };
 use hao_runtime::Runtime;
+
+use stub_library::stub_library;
 
 /// Names, for the host process, the directory it shares with its script and
 /// what it does there.
@@ -149,17 +153,6 @@ fn loader(path: &std::path::Path) -> Vec<u8> {
         })),
     );
     module.write().unwrap()
-}
-
-/// The stub's shared library, in the build's profile directory: the nearest
-/// directory above this test's binary that holds it.
-fn stub_library() -> PathBuf {
-    let test_binary = std::env::current_exe().unwrap();
-    test_binary
-        .ancestors()
-        .map(|directory| directory.join(xur_stub::ELF_LIBRARY_FILE_NAME))
-        .find(|library| library.is_file())
-        .unwrap_or_else(|| panic!("no stub library above {}", test_binary.display()))
 }
 
 /// Waits until `there` says so; `what` names it.

@@ -9,20 +9,13 @@
     feature = "xur-re"
 ))]
 
+mod stub_library;
+
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The stub's shared library, in the build's profile directory: the nearest
-/// directory above this test's binary that holds it.
-fn stub_library() -> PathBuf {
-    let test_binary = std::env::current_exe().unwrap();
-    test_binary
-        .ancestors()
-        .map(|directory| directory.join(xur_stub::ELF_LIBRARY_FILE_NAME))
-        .find(|library| library.is_file())
-        .unwrap_or_else(|| panic!("no stub library above {}", test_binary.display()))
-}
+use stub_library::stub_library;
 
 #[test]
 fn every_case_of_the_native_hook_check_passes() {
