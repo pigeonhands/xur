@@ -692,7 +692,11 @@ pub(super) fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
                 .ok_or_else(|| RuntimeError::new("cannot iterate a range without a start"))?;
             match (range.end, range.inclusive) {
                 (Some(end), false) => ValueIter::ints(start, end),
-                (Some(end), true) => ValueIter::new((start..=end).map(Value::int)),
+                (Some(end), true) => match end.checked_add(1) {
+                    Some(after) => ValueIter::ints(start, after),
+                    // No integer comes after the last one to stop before.
+                    None => ValueIter::new((start..=end).map(Value::int)),
+                },
                 (None, _) => ValueIter::new((start..).map(Value::int)),
             }
         }

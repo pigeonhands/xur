@@ -10,9 +10,14 @@
 //! clean integer-range loop simply falls back and interprets the same code.
 //!
 //! Folding is only sound when the `iter`/`iterable` registers appear *nowhere*
-//! except the `Range`/`IterStart`/`Next` triple (otherwise some other
+//! except in the `Range`/`IterStart`/`Next` of the loop (otherwise some other
 //! instruction would read the heap value we erased), so recognition verifies
 //! that with a whole-function scan.
+//!
+//! A loop can be started in more than one place, each a `Range` with its
+//! `IterStart` later in the same block. A loop compiled while it runs
+//! ([`extract_loops`](xur_bytecode::extract_loops)) goes on with a range that
+//! was under way, and starts it anew when the loop around it comes round.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,11 +25,10 @@ use xur_bytecode::{Function, InstKind, RecordFields, Reg, Terminator};
 
 /// A recognised integer-range `for` loop, folded into native `i64` state.
 pub(crate) struct RangeLoop {
-    /// The range's lower bound register (an `i64`).
-    pub(crate) start: Reg,
-    /// The range's upper bound register (an `i64`).
-    pub(crate) end: Reg,
-    /// `a..=b` (vs `a..b`).
+    /// The registers of the lower and the upper bound (each an `i64`), for
+    /// each place that starts the loop.
+    pub(crate) bounds: Vec<(Reg, Reg)>,
+    /// `a..=b` (vs `a..b`), wherever it is started.
     pub(crate) inclusive: bool,
     /// The loop variable the `Next` binds each iteration (an `i64`).
     pub(crate) item: Reg,
@@ -46,11 +50,11 @@ pub(crate) struct RangeLoops {
 }
 
 /// A successfully recognised loop: its info, its `iterable` register, and the
-/// `(block, inst)` positions of the `IterStart` + `Range` to fold away.
+/// `(block, inst)` positions of each `Range` + `IterStart` to fold away.
 struct Recognized {
     range_loop: RangeLoop,
     iterable: Reg,
-    folded: [(usize, usize); 2],
+    folded: Vec<(usize, usize)>,
 }
 
 /// Recognises every clean integer-range `for` loop in `function`. Best-effort:
@@ -72,67 +76,54 @@ pub(crate) fn recognize_range_loops(function: &Function) -> RangeLoops {
     out
 }
 
-/// Tries to recognise the loop a `Next { iter, item }` drives: a unique
-/// `IterStart` defining `iter` from an `iterable`, a unique `Range` with both
-/// bounds defining that `iterable`, and no other mention of either register.
-/// Returns the loop, its `iterable` register, and the `(block, inst)` positions
-/// of the `IterStart` + `Range` to fold away.
+/// Tries to recognise the loop a `Next { iter, item }` drives: each `IterStart`
+/// defining `iter` goes over the same `iterable`, which a
+/// `Range` with both bounds defines earlier in the same block (so the range is
+/// made each time the loop starts), and nothing else mentions either register. Returns the loop, its `iterable` register, and the
+/// `(block, inst)` positions of the instructions to fold away.
 fn try_recognize(function: &Function, iter: Reg, item: Reg) -> Option<Recognized> {
-    // The unique `IterStart { dst: iter, .. }`.
-    let mut iter_start = None;
+    let mut folded = Vec::new();
+    let mut bounds = Vec::new();
+    // The register each start goes over, and whether its end is included.
+    let mut started: Option<(Reg, bool)> = None;
     for (bi, block) in function.blocks.iter().enumerate() {
         for (ii, inst) in block.insts.iter().enumerate() {
-            if let InstKind::IterStart { dst, iterable } = inst.kind
-                && dst == iter
-            {
-                if iter_start.is_some() {
-                    return None; // not unique
-                }
-                iter_start = Some((bi, ii, iterable));
+            let InstKind::IterStart { dst, iterable } = inst.kind else {
+                continue;
+            };
+            if dst != iter {
+                continue;
             }
-        }
-    }
-    let (is_bi, is_ii, iterable) = iter_start?;
-
-    // The unique `Range { dst: iterable, start: Some, end: Some, .. }`.
-    let mut range = None;
-    for (bi, block) in function.blocks.iter().enumerate() {
-        for (ii, inst) in block.insts.iter().enumerate() {
-            if let InstKind::Range {
+            let range = block.insts[..ii]
+                .iter()
+                .rposition(|inst| inst_mentions(&inst.kind, iterable))?;
+            // Both bounds required (an open `a..` would loop forever).
+            let InstKind::Range {
                 dst,
-                start,
-                end,
+                start: Some(start),
+                end: Some(end),
                 inclusive,
-            } = inst.kind
-                && dst == iterable
+            } = block.insts[range].kind
+            else {
+                return None;
+            };
+            if dst != iterable
+                || *started.get_or_insert((iterable, inclusive)) != (iterable, inclusive)
             {
-                if range.is_some() {
-                    return None; // not unique
-                }
-                // Both bounds required (an open `a..` would loop forever).
-                let (Some(start), Some(end)) = (start, end) else {
-                    return None;
-                };
-                range = Some((bi, ii, start, end, inclusive));
-            }
-        }
-    }
-    let (r_bi, r_ii, start, end, inclusive) = range?;
-    // The counter is set where the range is made. A range made elsewhere (one
-    // kept in a variable) can be gone over again without being made again.
-    if r_bi != is_bi || r_ii > is_ii {
-        return None;
-    }
-
-    // Soundness: `iter` may be mentioned only by its `IterStart` (and its
-    // `Next`, below); `iterable` only by that `IterStart` and its `Range`.
-    for (bi, block) in function.blocks.iter().enumerate() {
-        for (ii, inst) in block.insts.iter().enumerate() {
-            let pos = (bi, ii);
-            if pos != (is_bi, is_ii) && inst_mentions(&inst.kind, iter) {
                 return None;
             }
-            if pos != (is_bi, is_ii) && pos != (r_bi, r_ii) && inst_mentions(&inst.kind, iterable) {
+            bounds.push((start, end));
+            folded.extend([(bi, range), (bi, ii)]);
+        }
+    }
+    let (iterable, inclusive) = started?;
+
+    // Soundness: nothing else may mention `iter` or `iterable`.
+    for (bi, block) in function.blocks.iter().enumerate() {
+        for (ii, inst) in block.insts.iter().enumerate() {
+            if !folded.contains(&(bi, ii))
+                && (inst_mentions(&inst.kind, iter) || inst_mentions(&inst.kind, iterable))
+            {
                 return None;
             }
         }
@@ -161,13 +152,12 @@ fn try_recognize(function: &Function, iter: Reg, item: Reg) -> Option<Recognized
 
     Some(Recognized {
         range_loop: RangeLoop {
-            start,
-            end,
+            bounds,
             inclusive,
             item,
         },
         iterable,
-        folded: [(is_bi, is_ii), (r_bi, r_ii)],
+        folded,
     })
 }
 
@@ -241,5 +231,87 @@ fn term_mentions(term: &Terminator, reg: Reg) -> bool {
         Terminator::BranchCmp { lhs, rhs, .. } => *lhs == reg || *rhs == reg,
         Terminator::Return(r) | Terminator::TryReturn(r) => *r == reg,
         Terminator::Next { iter, item, .. } => *iter == reg || *item == reg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use xur_bytecode::{Block, BlockId, Inst};
+    use xur_span::Span;
+
+    use super::*;
+
+    /// A function that starts a loop over `r2 = r0..r1` with the iterator
+    /// `r3` in its entry block, then again, up to `r4`, after each time the
+    /// loop ends.
+    fn started_twice(second_is_inclusive: bool) -> Function {
+        let start = |end, inclusive| {
+            let kinds = [
+                InstKind::Range {
+                    dst: Reg(2),
+                    start: Some(Reg(0)),
+                    end: Some(end),
+                    inclusive,
+                },
+                InstKind::IterStart {
+                    dst: Reg(3),
+                    iterable: Reg(2),
+                },
+            ];
+            let span = Span::default();
+            kinds.map(|kind| Inst { kind, span }).to_vec()
+        };
+        let block = |insts, term| Block {
+            insts,
+            term,
+            term_span: Span::default(),
+        };
+        let next = Terminator::Next {
+            iter: Reg(3),
+            item: Reg(5),
+            body: BlockId(1),
+            done: BlockId(2),
+        };
+        Function {
+            name: "f".to_owned(),
+            module: xur_resolve::ModuleIdx(0),
+            captures: 0,
+            params: 0,
+            registers: 6,
+            impl_type_param_count: 0,
+            type_params: Vec::new(),
+            type_param_required: Vec::new(),
+            param_type_params: Vec::new(),
+            param_names: Vec::new(),
+            param_types: Vec::new(),
+            capture_types: Vec::new(),
+            assigns_captures: false,
+            ret_type: None,
+            decorators: Vec::new(),
+            blocks: vec![
+                block(start(Reg(1), false), Terminator::Goto(BlockId(1))),
+                block(Vec::new(), next),
+                block(
+                    start(Reg(4), second_is_inclusive),
+                    Terminator::Goto(BlockId(1)),
+                ),
+            ],
+            closures: Vec::new(),
+            span: Span::default(),
+        }
+    }
+
+    #[test]
+    fn a_loop_started_in_two_places_is_one_loop_with_the_bounds_of_each() {
+        let loops = recognize_range_loops(&started_twice(false));
+        let found = &loops.by_iter[&3];
+        assert_eq!(found.bounds, [(Reg(0), Reg(1)), (Reg(0), Reg(4))]);
+        assert_eq!(loops.consumed.len(), 4);
+    }
+
+    #[test]
+    fn a_loop_whose_end_is_included_only_sometimes_is_not_folded() {
+        let loops = recognize_range_loops(&started_twice(true));
+        assert!(loops.by_iter.is_empty());
     }
 }

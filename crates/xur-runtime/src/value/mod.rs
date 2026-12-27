@@ -254,6 +254,24 @@ impl ValueIter {
         })
     }
 
+    /// For an iterator over a range of integers, the next one and the one it
+    /// stops before; `None` for any other. The iterator is left where it is,
+    /// so whoever goes on counting from there does so in its place.
+    ///
+    /// ```
+    /// use xur_runtime::ValueIter;
+    ///
+    /// let iter = ValueIter::ints(3, 10);
+    /// iter.next().unwrap();
+    /// assert_eq!(iter.remaining_ints(), Some((4, 10)));
+    /// ```
+    pub fn remaining_ints(&self) -> Option<(i64, i64)> {
+        match &self.0 {
+            IterSource::Ints { next, end } => Some((next.load(Ordering::Relaxed), *end)),
+            IterSource::List { .. } | IterSource::Bytes { .. } | IterSource::Other(_) => None,
+        }
+    }
+
     /// The next value, `None` at the end. Fails only over a list or a byte
     /// string whose length changed since the iterator was made.
     #[allow(clippy::should_implement_trait)] // it is shared, so `&self`

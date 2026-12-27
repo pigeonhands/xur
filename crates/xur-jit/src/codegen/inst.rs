@@ -297,16 +297,17 @@ pub(super) fn translate_inst(
             end,
             inclusive,
         } => {
-            if ctx.range_loops.iterable_to_iter.contains_key(&dst.0) {
-                let iter = ctx.range_loops.iterable_to_iter[&dst.0];
-                let lp = &ctx.range_loops.by_iter[&iter];
-                let (current, end_var, exhausted) = ctx.loop_state[&iter];
+            if let Some(iter) = ctx.range_loops.iterable_to_iter.get(&dst.0) {
+                let (current, end_var, exhausted) = ctx.loop_state[iter];
+                let (Some(start), Some(end)) = (start, end) else {
+                    unreachable!("a recognised loop's range has both bounds");
+                };
                 // The counter is i64: widen a narrower bound (analysis only
                 // accepts bounds whose values all fit).
-                let start = b.use_var(vars[lp.start.0 as usize]);
-                let end = b.use_var(vars[lp.end.0 as usize]);
-                let s = widen_to_i64(b, start, ctx.ty(lp.start));
-                let e = widen_to_i64(b, end, ctx.ty(lp.end));
+                let s = b.use_var(vars[start.0 as usize]);
+                let s = widen_to_i64(b, s, ctx.ty(*start));
+                let e = b.use_var(vars[end.0 as usize]);
+                let e = widen_to_i64(b, e, ctx.ty(*end));
                 let zero = b.ins().iconst(types::I64, 0);
                 b.def_var(current, s);
                 b.def_var(end_var, e);

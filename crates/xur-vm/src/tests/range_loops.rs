@@ -11,11 +11,12 @@ fn a_range_loop_visits_each_integer_once() {
             for i in 5..2 { seen.push(i); }
             for i in -2..=0 { seen.push(i); }
             for i in 9223372036854775806..9223372036854775807 { seen.push(i); }
+            for i in 9223372036854775806..=9223372036854775807 { seen.push(i); }
             std::io::println("{}", seen);
         }"#;
     assert_eq!(
         run(src).unwrap(),
-        "[3, 4, 5, -2, -1, 0, 9223372036854775806]\n"
+        "[3, 4, 5, -2, -1, 0, 9223372036854775806, 9223372036854775806, 9223372036854775807]\n"
     );
 }
 

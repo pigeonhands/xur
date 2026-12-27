@@ -626,8 +626,11 @@ pub(crate) fn analyze_with_captures(
     // bound an integer that widens to i64 exactly. A float range raises at
     // runtime and a u64 bound may not fit, so those stay interpreted.
     for lp in range_loops.by_iter.values() {
-        if !types[lp.start.0 as usize].widens_to_i64()
-            || !types[lp.end.0 as usize].widens_to_i64()
+        let widens = |reg: Reg| types[reg.0 as usize].widens_to_i64();
+        if !lp
+            .bounds
+            .iter()
+            .all(|&(start, end)| widens(start) && widens(end))
             || types[lp.item.0 as usize] != NativeTy::I64
         {
             return Err(Reject::RangeLoopType);
