@@ -181,10 +181,37 @@ fn a_function_its_loop_makes_hot_is_compiled_on_the_jit_thread() {
     "#;
     let (vm, output, compiles) = vm_compiling_on(src, JitThread::Background);
     vm.run_main().unwrap();
+    // The next call asks for it.
+    vm.run_main().unwrap();
     let compile = wait_for_compile(&compiles, "work");
     assert_eq!(compile.thread.as_deref(), Some("xur-jit"));
     vm.run_main().unwrap();
-    assert_eq!(output.text(), "49995000\n49995000\n");
+    assert_eq!(output.text(), "49995000\n".repeat(3));
+}
+
+#[test]
+fn a_running_loop_changes_over_once_the_jit_thread_has_compiled_it() {
+    // The loop only ends if it runs compiled at some point, or far too late.
+    let src = r#"
+        fn main() {
+            let i = 0;
+            let sum = 0;
+            while i < 400000000 { sum = (sum + i) % 1000003; i = i + 1; }
+            std::io::println("{} {}", i, sum);
+        }
+    "#;
+    let (vm, output, compiles) = vm_compiling_on(src, JitThread::Background);
+    let started = Instant::now();
+    vm.run_main().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let sum = (0..400_000_000u64).sum::<u64>() % 1_000_003;
+    assert_eq!(output.text(), format!("400000000 {sum}\n"));
+    let compiles = compiles.lock().unwrap();
+    let [compile] = &compiles[..] else {
+        panic!("only the loop is compiled: {compiles:?}");
+    };
+    assert_eq!(compile.function, "main::loop#0");
+    assert_eq!(compile.thread.as_deref(), Some("xur-jit"));
 }
 
 #[test]
@@ -208,7 +235,7 @@ fn each_version_of_a_closure_is_compiled_on_the_jit_thread() {
     let compiles = compiles.lock().unwrap();
     let closures: Vec<_> = compiles
         .iter()
-        .filter(|compile| compile.function != "main")
+        .filter(|compile| compile.function.contains("closure"))
         .collect();
     assert_eq!(closures.len(), 2, "{compiles:?}");
     for compile in closures {

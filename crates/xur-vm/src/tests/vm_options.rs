@@ -112,6 +112,74 @@ fn an_interrupt_stops_recursion_without_loops() {
 }
 
 #[cfg(feature = "jit")]
+const ADAPTIVE: crate::JitMode = crate::JitMode::Adaptive {
+    call_threshold: crate::JitMode::DEFAULT_CALL_THRESHOLD,
+};
+
+/// A loop that goes on in compiled code is no deeper for it: what it calls
+/// reaches the limit exactly when it would have.
+#[cfg(feature = "jit")]
+#[test]
+fn a_loop_that_went_on_compiled_calls_as_deep_as_before() {
+    let deepest = |mode: crate::JitMode| -> (i64, bool) {
+        let src = "
+            fn leaf(n: i64) -> i64 { std::any::type_of(n); n + 1 }
+            fn down(more: i64) -> i64 {
+                if more > 0 { return down(more - 1); }
+                let i = 0;
+                while i < 20000 { i = leaf(i); }
+                i
+            }";
+        let mut looped_compiled = false;
+        for more in 30.. {
+            let options = VmOptions {
+                max_call_depth: 40,
+                ..VmOptions::default()
+            };
+            let src = format!("{src} fn run() -> i64 {{ down({more}) }}");
+            let (vm, _) = vm_with(&[("main.xur", &src)], options);
+            vm.set_jit_mode(mode);
+            let compiled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = std::sync::Arc::clone(&compiled);
+            vm.set_jit_events(Box::new(move |event: &crate::JitEvent| {
+                if event.name == "down::loop#0" {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }));
+            if let Err(error) = vm.run_fn("run").unwrap() {
+                assert_eq!(error.kind(), RuntimeErrorKind::DepthExceeded);
+                return (more, looped_compiled);
+            }
+            looped_compiled = compiled.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        unreachable!("the depth is limited")
+    };
+    let (interpreted, _) = deepest(crate::JitMode::Off);
+    assert_eq!(deepest(ADAPTIVE), (interpreted, true));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn an_interrupt_stops_a_loop_that_went_on_compiled() {
+    let vm = vm("fn spin() { let n = 0; while true { n = n + 1; } }");
+    vm.set_jit_mode(ADAPTIVE);
+    let handle = vm.interrupt_handle();
+    // Stopped once the loop is compiled, which is when it changes over.
+    vm.set_jit_events(Box::new(move |event: &crate::JitEvent| {
+        assert_eq!(event.name, "spin::loop#0");
+        assert!(matches!(event.outcome, crate::JitOutcome::Compiled));
+        let stopper = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            stopper.interrupt();
+        });
+    }));
+    let error = vm.run_fn("spin").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+    assert!(error.span().is_some());
+}
+
+#[cfg(feature = "jit")]
 #[test]
 fn an_interrupt_stops_a_compiled_loop() {
     for body in [

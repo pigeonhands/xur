@@ -47,7 +47,8 @@ impl Interp<'_> {
                     .map_err(|error| error.at(inst.span))?;
             }
             let span = block.term_span;
-            let next = match &block.term {
+            #[cfg_attr(not(feature = "jit"), expect(unused_mut))]
+            let mut next = match &block.term {
                 Terminator::Goto(target) => *target,
                 Terminator::Branch {
                     cond,
@@ -117,10 +118,13 @@ impl Interp<'_> {
                 self.poll_interrupt().map_err(|error| error.at(span))?;
                 #[cfg(feature = "jit")]
                 {
-                    // Loops make a function hot too (see `loop_jit`).
+                    // Loops make a function hot too, and a hot loop may go on
+                    // in compiled code until it is left (see `loop_jit`).
                     self.loop_rounds_left -= 1;
-                    if self.loop_rounds_left == 0 {
-                        self.loop_rounds_counted(function);
+                    if self.loop_rounds_left == 0
+                        && let Some(exit) = self.loop_rounds_counted(frame, next)?
+                    {
+                        next = exit;
                     }
                 }
             }

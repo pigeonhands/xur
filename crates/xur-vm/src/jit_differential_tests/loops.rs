@@ -1,5 +1,6 @@
-//! A function its loops make hot: compiled while a call of it is running,
-//! and run compiled from the next call.
+//! A function its loops make hot: the loop that is running carries on in
+//! compiled code (see `running_loops`), and the next call compiles the
+//! function.
 
 use super::*;
 
@@ -18,8 +19,8 @@ differential!(
 );
 
 differential!(
-    a_function_called_once_with_a_long_loop_finishes_interpreted,
-    ["once"],
+    a_function_called_once_with_a_long_loop_finishes_the_loop_compiled,
+    ["once::loop#0"],
     "49995000\n",
     r#"
     fn once(n: i64) -> i64 {
@@ -110,8 +111,8 @@ fn a_loop_compiles_nothing_when_only_marked_functions_are_compiled() {
 
 #[test]
 fn a_function_a_loop_made_hot_is_decided_once() {
-    // A literal above `i64::MAX` keeps `work` interpreted: the loop asks
-    // once, and the later calls don't ask again.
+    // A literal above `i64::MAX` keeps `work` interpreted, all but its loop:
+    // the second call asks, and the third doesn't ask again.
     let events = events_of(
         r#"
     fn work(n: i64) -> u64 {
@@ -121,8 +122,9 @@ fn a_function_a_loop_made_hot_is_decided_once() {
     }
     fn main() { std::io::println("{} {} {}", work(10000), work(10000), work(10000)); }"#,
     );
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert!(events[0].starts_with("work fallback"), "{events:?}");
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0], "work::loop#0 compiled");
+    assert!(events[1].starts_with("work fallback"), "{events:?}");
 }
 
 #[test]
@@ -172,7 +174,7 @@ fn rounds_are_counted_towards_the_function_that_loops() {
         std::io::println("{}", total);
     }"#,
     );
-    assert_eq!(events, ["inner compiled"]);
+    assert_eq!(events, ["inner::loop#0 compiled", "inner compiled"]);
 }
 
 differential!(

@@ -9,6 +9,8 @@ mod exec;
 pub(crate) mod jit_abi;
 #[cfg(feature = "jit")]
 mod loop_jit;
+#[cfg(feature = "jit")]
+pub(crate) mod running_loop;
 mod stack;
 
 use def_cache::DefCache;
@@ -167,10 +169,18 @@ pub(crate) struct Interp<'s> {
     /// counts them towards the function that is looping (see [`loop_jit`]).
     #[cfg(feature = "jit")]
     loop_rounds_left: u64,
-    /// The rounds counted towards each function so far, by the address of
-    /// its code (see [`loop_jit`]).
+    /// What `loop_rounds_left` last started from: how many rounds there are
+    /// to count when it gets to 0.
     #[cfg(feature = "jit")]
-    loop_rounds: std::collections::HashMap<usize, u64>,
+    loop_rounds_awaited: u64,
+    /// How hot each function's loops are, by the address of its code (see
+    /// [`loop_jit`]).
+    #[cfg(feature = "jit")]
+    loop_heat: std::collections::HashMap<usize, loop_jit::LoopHeat>,
+    /// The loops this interpreter has tried to carry on with in compiled
+    /// code (see [`running_loop`]).
+    #[cfg(feature = "jit")]
+    running_loops: running_loop::RunningLoops,
     /// What `receiver.method()` resolved to, by receiver type and name.
     pub(crate) method_cache: MethodCache,
     /// Native functions already fetched from the registry, by id.
@@ -313,7 +323,11 @@ impl<'s> Interp<'s> {
             #[cfg(feature = "jit")]
             loop_rounds_left: loop_jit::ROUNDS_PER_COUNT,
             #[cfg(feature = "jit")]
-            loop_rounds: std::collections::HashMap::new(),
+            loop_rounds_awaited: loop_jit::ROUNDS_PER_COUNT,
+            #[cfg(feature = "jit")]
+            loop_heat: std::collections::HashMap::new(),
+            #[cfg(feature = "jit")]
+            running_loops: running_loop::RunningLoops::new(),
             method_cache: learnt.method_cache,
             native_fns: learnt.native_fns,
         }
@@ -822,7 +836,10 @@ impl<'s> Interp<'s> {
                 KnownDecision::Unknown => {
                     let copied = captures.clone();
                     drop(captures);
-                    let compiled = self.closure_jit_decide(closure, function, &copied, args);
+                    let compiled = Arc::clone(&closure.code)
+                        .downcast::<Function>()
+                        .ok()
+                        .and_then(|body| self.closure_jit_decide(&body, &copied, args));
                     (compiled, self.open_registers(function, &copied, args))
                 }
             }

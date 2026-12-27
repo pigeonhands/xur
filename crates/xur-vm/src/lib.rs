@@ -193,6 +193,10 @@ struct Shared {
     /// Compiled closure bodies, by code (see [`interp::closure_jit`]).
     #[cfg(feature = "jit")]
     closure_jit: Mutex<interp::closure_jit::ClosureJitTable>,
+    /// Loops made functions, to carry on with in compiled code (see
+    /// [`interp::running_loop`]).
+    #[cfg(feature = "jit")]
+    running_loops: Mutex<interp::running_loop::RunningLoops>,
     /// When functions are compiled (see [`JitMode`]). Starts adaptive unless
     /// `XUR_JIT=off` or `#![disable_auto_jit]` says explicit only; with
     /// `#![disable_jit]` on the entrypoint file, or an instruction budget,
@@ -306,6 +310,8 @@ impl Vm {
             jit_call_counts: RwLock::new(HashMap::new()),
             #[cfg(feature = "jit")]
             closure_jit: Mutex::new(HashMap::new()),
+            #[cfg(feature = "jit")]
+            running_loops: Mutex::new(HashMap::new()),
             #[cfg(feature = "jit-background")]
             jit_worker: jit_worker::JitWorker::new(),
             #[cfg(feature = "jit")]

@@ -22,8 +22,10 @@ pub enum JitMode {
     /// `call_threshold` times (`#[jit(never)]` excepted). A function is also
     /// compiled once its loops have gone round about 64 times for each of
     /// those calls (6400 times at the default threshold; the rounds are
-    /// counted roughly, 1024 at a time); the call that is running finishes
-    /// interpreted, and the next one runs the compiled code.
+    /// counted roughly, 1024 at a time). The loop that is running then
+    /// carries on in compiled code of its own, reported as a function named
+    /// after the one it is in (`main::loop#0`), and the next call compiles
+    /// the function.
     Adaptive { call_threshold: u32 },
 }
 

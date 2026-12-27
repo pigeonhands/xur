@@ -33,13 +33,16 @@
 //! A version is made by the call that needs it, or by the VM's compile thread
 //! if it has one (see `jit_worker`). Until that thread has it, calls no
 //! other version takes are interpreted.
+//!
+//! A loop compiled while it runs is made a closure body and compiled here
+//! too, without counting (see [`running_loop`](super::running_loop)).
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
 
 use xur_bytecode::Function;
 use xur_resolve::{FloatKind, PrimTy, RtType};
-use xur_runtime::{Closure, FloatValue, Value};
+use xur_runtime::{FloatValue, Value};
 
 use super::Interp;
 use crate::{JitFns, Shared};
@@ -250,20 +253,18 @@ impl Interp<'_> {
         }
     }
 
-    /// The compiled code to run `closure`, whose code is `body`, with
+    /// The compiled code to run a closure whose code is `body` with
     /// `captures` and `args` through, or `None` to interpret this call. Asks
     /// the shared table, for a call
     /// [`closure_jit_known`](Self::closure_jit_known) says nothing of.
     pub(crate) fn closure_jit_decide(
         &mut self,
-        closure: &Closure,
-        body: &Function,
+        body: &Arc<Function>,
         captures: &[Value],
         args: &[Value],
     ) -> Option<xur_jit::CompiledFn> {
-        let shared_body = Arc::clone(&closure.code).downcast::<Function>().ok()?;
         let versions = self.shared.closure_versions(
-            &shared_body,
+            body,
             |versions| version_for(versions, self, captures, args).is_some(),
             || InputTypes::observe(self, body, captures, args),
         )?;
@@ -274,6 +275,24 @@ impl Interp<'_> {
 }
 
 impl Shared {
+    /// Has the closure body `body` compiled by its first call instead of
+    /// counting its calls.
+    pub(crate) fn closure_is_hot(&self, body: &Arc<Function>) {
+        let mut table = self
+            .closure_jit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        table
+            .entry(code_key(body))
+            .or_insert_with(|| ClosureJitEntry {
+                _body: Arc::clone(body),
+                state: ClosureJitState::Hot {
+                    versions: Vec::new(),
+                    compiling: false,
+                },
+            });
+    }
+
     /// Counts a call to the closure body `body` and, once it is hot, gives
     /// the versions of its code, making one for `input_types()` first if
     /// there is room and none of them `takes_call`. `None` while still

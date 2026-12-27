@@ -14,21 +14,21 @@
 //! most of those moments, so it gets most of the rounds; one whose loops
 //! are short and rare gets few or none.
 //!
-//! The call that got a function compiled finishes interpreted: only a call
-//! made afterwards runs the compiled code. A function called once is no
-//! faster for it.
+//! Once a function is hot, the loop that is running carries on in compiled
+//! code (see [`running_loop`](super::running_loop)), and the function itself
+//! is compiled by its next call, if there is one.
 //!
 //! A closure's loops make nothing hot: its code is compiled for the values
-//! it is called with (see [`closure_jit`](super::closure_jit)), which the
-//! loop has no hold of.
+//! it is called with (see [`closure_jit`](super::closure_jit)).
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
-use xur_bytecode::Function;
+use xur_bytecode::{BlockId, Function};
 use xur_resolve::DefId;
+use xur_runtime::{JitLevel, RunResult};
 
-use super::Interp;
+use super::{Frame, Interp};
 use crate::Shared;
 
 /// How many rounds of a function's loops count as one call of it towards
@@ -39,54 +39,112 @@ pub(crate) const LOOP_ROUNDS_PER_CALL: u64 = 64;
 /// towards the function looping then.
 pub(super) const ROUNDS_PER_COUNT: u64 = 1024;
 
-/// The rounds counted towards a function that needs no more counting: it is
-/// decided, or it is no function (a closure's body, a constant's code).
-const SETTLED: u64 = u64::MAX;
+/// The same, after a loop ran compiled for long. What is interpreted then is
+/// often a loop around it, which comes to it again soon.
+const ROUNDS_AFTER_COMPILED_LOOP: u64 = 16;
+
+/// How many rounds a loop has to go compiled to be worth starting: fewer are
+/// interpreted in about the time that takes.
+const ROUNDS_WORTH_STARTING: u64 = 64;
+
+/// How hot the loops of some code are.
+#[derive(Clone, Copy)]
+pub(super) enum LoopHeat {
+    /// This many rounds so far.
+    Warming(u64),
+    /// Hot: its loops run compiled where they can, tried each time this many
+    /// rounds have been interpreted. That is few once a loop has run compiled
+    /// for long, and twice as many after each try that wasn't worth it, up to
+    /// [`ROUNDS_PER_COUNT`].
+    Hot { rounds_between_tries: u64 },
+    /// Its loops stay interpreted, however long they run.
+    Interpreted,
+}
 
 impl Interp<'_> {
-    /// Called when this interpreter has gone round loops
-    /// [`ROUNDS_PER_COUNT`] more times, the last of them in `function`:
-    /// counts them towards it, and has it compiled if that makes it hot.
+    /// Called when this interpreter has gone round loops as many times as it
+    /// waits for, the last of them in `frame`, whose loop is about to go on
+    /// at `block`: counts the rounds towards its function and, if that is
+    /// hot, carries on with the loop in compiled code until it is left. Gives
+    /// the block to go on at then, or `None` to go on at `block`.
     #[cold]
     #[inline(never)]
-    pub(super) fn loop_rounds_counted(&mut self, function: &Function) {
+    pub(super) fn loop_rounds_counted(
+        &mut self,
+        frame: &mut Frame<'_>,
+        block: BlockId,
+    ) -> RunResult<Option<BlockId>> {
         if !self.shared.jit_switches.is_adaptive() {
             // Nothing gets hot: more rounds than this interpreter could go.
-            self.loop_rounds_left = u64::MAX;
-            return;
+            self.await_loop_rounds(u64::MAX);
+            return Ok(None);
         }
-        self.loop_rounds_left = ROUNDS_PER_COUNT;
-        let hot_at = u64::from(self.shared.jit_switches.call_threshold())
-            .saturating_mul(LOOP_ROUNDS_PER_CALL);
-        let rounds = self
-            .loop_rounds
-            .entry(std::ptr::from_ref(function) as usize)
-            .or_insert(0);
-        if *rounds == SETTLED {
-            return;
-        }
-        *rounds = rounds.saturating_add(ROUNDS_PER_COUNT);
-        if *rounds < hot_at {
-            return;
-        }
-        *rounds = SETTLED;
-        if let Some(def) = self.shared.def_of_code(function)
-            && self.shared.jit_decided(def).is_none()
-            && self.shared.jit_level(def).is_none()
-        {
-            if self.shared.jit_compiled_when_hot(def).is_some() {
-                // The next call finds the decision instead of counting on.
-                self.jit_counts.remove(&def);
-            } else {
-                self.ask_on_next_call(def);
+        let rounds = self.loop_rounds_awaited;
+        self.await_loop_rounds(ROUNDS_PER_COUNT);
+        let code = std::ptr::from_ref(frame.function) as usize;
+        let heat = self.loop_heat.get(&code).copied();
+        let rounds_between_tries = match heat.unwrap_or(LoopHeat::Warming(0)) {
+            LoopHeat::Interpreted => return Ok(None),
+            LoopHeat::Hot {
+                rounds_between_tries,
+            } => rounds_between_tries,
+            LoopHeat::Warming(before) => {
+                let rounds = before.saturating_add(rounds);
+                let hot_at = u64::from(self.shared.jit_switches.call_threshold())
+                    .saturating_mul(LOOP_ROUNDS_PER_CALL);
+                let heat = if rounds < hot_at {
+                    LoopHeat::Warming(rounds)
+                } else {
+                    self.loops_got_hot(frame.function)
+                };
+                self.loop_heat.insert(code, heat);
+                if !matches!(heat, LoopHeat::Hot { .. }) {
+                    return Ok(None);
+                }
+                ROUNDS_PER_COUNT
             }
+        };
+        let left = self.run_loop_compiled(frame, block)?;
+        let rounds_between_tries = match left {
+            Some((_, rounds)) if rounds >= ROUNDS_WORTH_STARTING => ROUNDS_AFTER_COMPILED_LOOP,
+            Some(_) | None => (rounds_between_tries * 2).min(ROUNDS_PER_COUNT),
+        };
+        let heat = LoopHeat::Hot {
+            rounds_between_tries,
+        };
+        self.loop_heat.insert(code, heat);
+        self.await_loop_rounds(rounds_between_tries);
+        Ok(left.map(|(exit, _)| exit))
+    }
+
+    fn await_loop_rounds(&mut self, rounds: u64) {
+        self.loop_rounds_left = rounds;
+        self.loop_rounds_awaited = rounds;
+    }
+
+    /// Decides what becomes of `function`, whose loops have just got hot: its
+    /// next call has it compiled, unless it says otherwise, and so may the
+    /// loop that is running.
+    fn loops_got_hot(&mut self, function: &Function) -> LoopHeat {
+        let Some(def) = self.shared.def_of_code(function) else {
+            return LoopHeat::Interpreted;
+        };
+        match self.shared.jit_level(def) {
+            Some(JitLevel::Never) => return LoopHeat::Interpreted,
+            // Compiled already, or it can't be.
+            Some(JitLevel::Always | JitLevel::Eager) => {}
+            None if self.shared.jit_decided(def).is_some() => {}
+            None => self.ask_on_next_call(def),
+        }
+        LoopHeat::Hot {
+            rounds_between_tries: ROUNDS_PER_COUNT,
         }
     }
 
-    /// Makes the next call of `def` ask for its compiled code, which the VM's
-    /// compile thread is making. If it isn't there yet, that call asks again
-    /// a few calls on, as for any hot function; counting from the function's
-    /// few calls so far would take much longer.
+    /// Makes the next call of `def` ask for its compiled code. If the VM's
+    /// compile thread is still making it then, a call a few later asks again,
+    /// as for any hot function; counting from the function's few calls so
+    /// far would take much longer.
     fn ask_on_next_call(&mut self, def: DefId) {
         let count = self.shared.jit_call_counter(def);
         count.store(

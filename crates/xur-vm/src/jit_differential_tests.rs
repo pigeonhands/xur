@@ -187,5 +187,6 @@ mod literals_and_methods;
 mod loops;
 mod numbers;
 mod pointers;
+mod running_loops;
 mod typed_literals;
 mod typed_values;
