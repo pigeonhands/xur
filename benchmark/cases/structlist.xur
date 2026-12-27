@@ -1,0 +1,38 @@
+// A small function called often that goes over a list of structs, by item and
+// by index, with no type written for the list or its items.
+use std::io;
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+impl Point {
+    fn sum(self) -> i64 {
+        self.x + self.y
+    }
+}
+
+fn step(n: i64) {
+    let points = [Point { x: n, y: 1 }, Point { x: 2, y: 3 }];
+    let total = 0;
+    for p in points {
+        total = total + p.sum();
+    }
+    let i = 0;
+    while i < 20 {
+        total = (total + points[i % 2].sum()) % 1000003;
+        i = i + 1;
+    }
+    total
+}
+
+fn main() {
+    let i = 0;
+    let total = 0;
+    while i < 60000 {
+        total = (total + step(i)) % 1000003;
+        i = i + 1;
+    }
+    io::println("total = {}", total);
+}

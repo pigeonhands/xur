@@ -48,7 +48,7 @@ min_seconds() {
     echo "$best"
 }
 
-cases=(fib loop forrange nested fields methods calls float index closure strs push enums)
+cases=(fib loop forrange nested fields methods calls float index closure strs push enums localstruct structlist)
 json="results/$stamp.json"
 hist="results/history.csv"
 [[ -f "$hist" ]] || echo "timestamp,commit,case,xur_ms,python_ms,ratio" >"$hist"

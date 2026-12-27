@@ -1,0 +1,37 @@
+// A small function called often that builds a struct in a variable with no
+// written type, then reads, writes and calls methods on it: what compiled code
+// makes of `let p = Point { .. }`.
+use std::io;
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+impl Point {
+    fn sum(self) -> i64 {
+        self.x + self.y
+    }
+}
+
+fn step(n: i64) {
+    let p = Point { x: n, y: 7 };
+    let i = 0;
+    let total = 0;
+    while i < 20 {
+        total = (total + p.sum() + p.y) % 1000003;
+        p.x = p.x + 1;
+        i = i + 1;
+    }
+    total
+}
+
+fn main() {
+    let i = 0;
+    let total = 0;
+    while i < 60000 {
+        total = (total + step(i)) % 1000003;
+        i = i + 1;
+    }
+    io::println("total = {}", total);
+}
