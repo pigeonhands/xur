@@ -1049,6 +1049,13 @@ name. In both, the `XUR_JIT` environment variable chooses: `sync` for the
 calling thread, `background` for the VM's own. `xur run --jit-events` prints
 how long each compile took.
 
+Compiled code is fastest where it knows the type of what it works on. That
+takes no annotations for a variable given a struct or an enum
+(`let p = Point { x: 1 }`), or a list of them: it has the type of what was built,
+so its fields are plain numbers and its methods are called directly. A list of
+integers is the exception, as `[1, 2]` has no width until something gives it
+one.
+
 Compiled code behaves as interpreted code does: an error has the same message,
 kind and place, `InterruptHandle` stops a compiled loop, and a panic in a
 native function unwinds to the embedder.
