@@ -68,6 +68,14 @@ fn main() -> Result<()> {
     //     let wide: [i64] = small;
     //         error: expected `[i64]`, found `[u8]`
 
+    // An item added first makes it an `[i64]`, and all its items `i64`s.
+    // Before that, one takes the type of what it is used with.
+    let start: u8 = 250;
+    let steps = [10, 20];
+    assert::is_eq(start + steps[0], 4);
+    steps.push(30);
+    assert::is_eq(start + steps[0], 260);
+
     // A list whose type is decided doesn't change it: an `[i64]` isn't a
     // `[u8]`. `as` makes a converted copy, checking each item fits.
     let counts: [i64] = [1, 2, 3];
