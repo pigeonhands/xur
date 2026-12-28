@@ -51,8 +51,11 @@ pub(super) unsafe fn do_call(
     kinds: *const u32,
     n: u32,
 ) -> RunResult<Value> {
-    let args = unsafe { rebuild_args(args, kinds, n) };
-    interp.call_static_values(DefId::from_u32(def), &args, Vec::new(), Span::default())
+    let call = |args: &[Value]| {
+        interp.call_static_values(DefId::from_u32(def), args, Vec::new(), Span::default())
+    };
+    // SAFETY: by the caller's promise.
+    unsafe { with_args(args, kinds, n, call) }
 }
 
 /// The trampoline for a call to `def` with an owned heap result, stored into
@@ -132,14 +135,17 @@ pub(super) unsafe fn do_method_call(
     n: u32,
 ) -> RunResult<Value> {
     let method = xur_span::Symbol::from_u32(sym);
-    let values = unsafe { rebuild_args(args, kinds, n) };
-    if values.is_empty() {
-        // Every method call has a receiver, so this is unreachable.
-        return Err(RuntimeError::new("jit method call with no receiver"));
-    }
-    // A turbofish method isn't JIT-compiled (see `is_supported`), so no type
-    // args reach this trampoline.
-    interp.call_method_with_receiver(values, method, Vec::new(), Span::default())
+    let call = |values: &[Value]| {
+        if values.is_empty() {
+            // Every method call has a receiver, so this is unreachable.
+            return Err(RuntimeError::new("jit method call with no receiver"));
+        }
+        // A turbofish method isn't JIT-compiled (see `is_supported`), so no type
+        // args reach this trampoline.
+        interp.call_method_with_receiver(values, method, Vec::new(), Span::default())
+    };
+    // SAFETY: by the caller's promise.
+    unsafe { with_args(args, kinds, n, call) }
 }
 
 /// The method trampoline for a method the JIT doesn't inline, with a native
@@ -213,12 +219,15 @@ pub(super) unsafe fn do_dynamic_call(
     kinds: *const u32,
     n: u32,
 ) -> RunResult<Value> {
-    let values = unsafe { rebuild_args(args, kinds, n) };
-    let Some((callee, call_args)) = values.split_first() else {
-        // Every dynamic call marshals its callee first, so this is unreachable.
-        return Err(RuntimeError::new("jit dynamic call with no callee"));
+    let call = |values: &[Value]| {
+        let Some((callee, call_args)) = values.split_first() else {
+            // Every dynamic call marshals its callee first, so this is unreachable.
+            return Err(RuntimeError::new("jit dynamic call with no callee"));
+        };
+        interp.call_value(callee, call_args, Vec::new(), Span::default())
     };
-    interp.call_value(&callee.clone(), call_args, Vec::new(), Span::default())
+    // SAFETY: by the caller's promise.
+    unsafe { with_args(args, kinds, n, call) }
 }
 
 /// The trampoline for a dynamic call `callee(args)` with a native result.

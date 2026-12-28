@@ -92,6 +92,30 @@ pub(super) unsafe fn rebuild_args(args: *const i64, kinds: *const u32, n: u32) -
         .collect()
 }
 
+/// Calls `f` with the `n` argument `Value`s of a trampoline call, which a
+/// call of few arguments keeps off the heap.
+///
+/// # Safety
+/// As for [`rebuild_args`].
+pub(super) unsafe fn with_args<R>(
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    f: impl FnOnce(&[Value]) -> R,
+) -> R {
+    const FEW: usize = 4;
+    let mut few = [const { Value::Unit }; FEW];
+    let Some(held) = few.get_mut(..n as usize) else {
+        // SAFETY: by the caller's promise.
+        return f(&unsafe { rebuild_args(args, kinds, n) });
+    };
+    for (i, value) in held.iter_mut().enumerate() {
+        // SAFETY: by the caller's promise, as `i` is less than `n`.
+        *value = unsafe { rebuild_value(*args.add(i), *kinds.add(i)) };
+    }
+    f(held)
+}
+
 /// The bits a cell of `kind` holds `value` as, or `None` when `value` is not
 /// of that kind. Compiled code computes with a register at one fixed type,
 /// so a value of another (a `u8` where it works in `i64`) cannot enter it:

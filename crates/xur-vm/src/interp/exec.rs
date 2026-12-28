@@ -402,7 +402,7 @@ impl Interp<'_> {
                         full.push(frame.get(*receiver).clone());
                         full.extend(args.iter().map(|&reg| frame.get(reg).clone()));
                         let type_args = resolve_type_args(frame, type_args);
-                        self.call_method_with_receiver(full, *method, type_args, span)?
+                        self.call_method_with_receiver(&full, *method, type_args, span)?
                     }
                 };
                 frame.set(*dst, value);

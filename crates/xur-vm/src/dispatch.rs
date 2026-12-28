@@ -100,14 +100,14 @@ impl Interp<'_> {
         let mut full = Vec::with_capacity(1 + args.len());
         full.push(receiver);
         full.extend_from_slice(args);
-        self.call_method_with_receiver(full, method, type_args, span)
+        self.call_method_with_receiver(&full, method, type_args, span)
     }
 
     /// [`call_method`](Self::call_method) with the receiver already in
     /// `full[0]`, followed by the arguments: the form the callee takes them in.
     pub(crate) fn call_method_with_receiver(
         &mut self,
-        full: Vec<Value>,
+        full: &[Value],
         method: Symbol,
         type_args: Vec<TypeRef>,
         span: Span,
@@ -137,7 +137,7 @@ impl Interp<'_> {
             return self.call_value(&member, &full[1..], type_args, span);
         }
         let callee = self.method_callee(receiver, method, span)?;
-        self.call_value(&callee.to_value(), &full, type_args, span)
+        self.call_value(&callee.to_value(), full, type_args, span)
     }
 
     /// The function `receiver.method(..)` runs, from the method cache or

@@ -291,8 +291,8 @@ pub(super) extern "C" fn index(
     guarded(out, 0, || {
         // SAFETY: `args`/`kinds` point at `n` (== 2) valid cells, a heap cell at
         // a live `*const Value`, as the JIT's marshalling guarantees.
-        let vals = unsafe { rebuild_args(args, kinds, n) };
-        match crate::ops::index(&vals[0], &vals[1]) {
+        let read = |operands: &[Value]| crate::ops::index(&operands[0], &operands[1]);
+        match unsafe { with_args(args, kinds, n, read) } {
             Ok(value) => write_native_result(result, result_kind, value, out),
             Err(e) => {
                 // SAFETY: `out` is the caller's result slot; it returns at once.
@@ -317,8 +317,8 @@ pub(super) extern "C" fn index_heap(
 ) -> u8 {
     guarded(out, 0, || {
         // SAFETY: as in `index`.
-        let vals = unsafe { rebuild_args(args, kinds, n) };
-        match crate::ops::index(&vals[0], &vals[1]) {
+        let read = |operands: &[Value]| crate::ops::index(&operands[0], &operands[1]);
+        match unsafe { with_args(args, kinds, n, read) } {
             Ok(value) => {
                 // SAFETY: the JIT passes an owned slot + its mask.
                 unsafe { jit_store_slot(slot, mask, bit, value) };
@@ -350,8 +350,10 @@ pub(super) extern "C" fn set_index(
         // `n` (== 3) valid cells, a heap cell at a live `*const Value`, as the
         // JIT's marshalling guarantees.
         let interp = unsafe { &*(interp as *const Interp) };
-        let vals = unsafe { rebuild_args(args, kinds, n) };
-        match crate::ops::set_index(interp, &vals[0], &vals[1], vals[2].clone()) {
+        let assign = |operands: &[Value]| {
+            crate::ops::set_index(interp, &operands[0], &operands[1], operands[2].clone())
+        };
+        match unsafe { with_args(args, kinds, n, assign) } {
             Ok(()) => 1,
             Err(e) => {
                 // SAFETY: `out` is the caller's result slot; it returns at once.
@@ -632,9 +634,7 @@ pub(super) extern "C" fn set_field(
         let field = xur_span::Symbol::from_u32(sym);
         // Rebuilt (a heap cell cloned) before the struct is touched, so a
         // value read from the struct itself is its own by now.
-        let value = unsafe { rebuild_args(val_args, val_kinds, 1) }
-            .pop()
-            .expect("one value cell");
+        let value = unsafe { rebuild_value(*val_args, *val_kinds) };
         let updated = if std::ptr::eq(base, slot) {
             // SAFETY: `base` is this register's own live slot, which nothing
             // else refers to during the call (`value` was cloned out above);
