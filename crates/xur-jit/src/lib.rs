@@ -389,6 +389,10 @@ impl FnSource for ClosureSource<'_> {
         self.outer.field_type(adt, field)
     }
 
+    fn field_place(&self, adt: u32, field: xur_span::Symbol) -> Option<FieldPlace> {
+        self.outer.field_place(adt, field)
+    }
+
     fn method(&self, adt: u32, method: xur_span::Symbol) -> Option<u32> {
         self.outer.method(adt, method)
     }

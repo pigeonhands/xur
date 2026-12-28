@@ -266,6 +266,10 @@ fn fields_are_accessed_in_place() {
             store(page, 1.5);
             whole(page);
             std::io::println("{}", twice(page));
+            let header = page as *Header;
+            for i in 0..30000 { header.pos.y = 2.5; }
+            let read = |h| h.pos.y + 0.5;
+            for i in 0..200 { read(header); }
         }"#;
     let registry = Arc::new(xur_std::registry());
     let (program, diags) = Program::load(
@@ -302,6 +306,9 @@ fn fields_are_accessed_in_place() {
     assert_eq!(accesses("twice"), ["load.f32", "load.f32"]);
     assert_eq!(accesses("store"), ["load.i32", "store.i32"]);
     assert!(accesses("whole").is_empty());
+    // A loop compiled while it runs, and a closure.
+    assert_eq!(accesses("main::loop#0"), ["load.i32", "store.i32"]);
+    assert_eq!(accesses("main::closure#0"), ["load.f32"]);
 }
 
 differential!(
@@ -356,6 +363,28 @@ fn compiled_code_raises_what_other_memory_does() {
     let error = run_files(&[("main.xur", src.to_owned())]).error;
     assert_eq!(error.unwrap().message, "nothing at 0x2000");
 }
+
+differential!(
+    a_running_loop_follows_pointers,
+    ["main::loop#0"],
+    "30000 30000.5 true\n",
+    r#"
+    use std::{io, mem};
+    struct Pos { x: f32, y: f64 }
+    struct Player { health: i32, alive: bool, #[field(offset = 8)] at: Pos }
+    fn main() {
+        let player: *Player = mem::alloc_page(4096);
+        player.alive = true;
+        player.at.y = 0.5;
+        let i = 0;
+        while i < 30000 {
+            player.health = player.health + 1;
+            if player.alive { player.at.y = player.at.y + 1.0; }
+            i = i + 1;
+        }
+        io::println("{} {} {}", player.health, player.at.y, player.alive);
+    }"#
+);
 
 /// A closure's code is compiled for a pointer to one struct and then given
 /// one to another, null, and one in a page that can't be read.
