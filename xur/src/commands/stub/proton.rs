@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use pewter::PEFile;
 
 use xur_std::stub_config::{Lookup, find_game};
-use xur_std::stub_install::{PE_LIBRARY_FILE_NAME, SCRIPT_PATH_VARIABLE};
+use xur_std::stub_install::{LOG_VARIABLE, PE_LIBRARY_FILE_NAME, SCRIPT_PATH_VARIABLE};
 
 use super::launch::{LaunchOptions, report, script_path, stub_library};
 use super::proxy::{build_proxy, default_renamed};
@@ -32,11 +32,12 @@ pub(super) fn windows_game(command: &[OsString]) -> Option<&Path> {
 
 /// The environment variables for the stub in `game`, which `command` runs,
 /// once the game's folder has what its entry asks for. None if nothing is to
-/// run in it.
+/// run in it. The stub writes its log file if `log_file`.
 pub(super) fn variables(
     options: &LaunchOptions,
     game: &Path,
     command: &[OsString],
+    log_file: bool,
 ) -> Result<Vec<(&'static str, OsString)>> {
     let game = std::path::absolute(game)?;
     let config = options.config.as_deref().map(std::path::absolute);
@@ -50,15 +51,19 @@ pub(super) fn variables(
         (Some(script), _) => script,
         (None, Some(entry)) if entry.enabled => script_path(&entry.script)?,
         (None, Some(_)) => {
-            report(&format!("{name} is turned off in the config"));
+            report(&format!("{name} is turned off in the config"), log_file);
             return Ok(Vec::new());
         }
         (None, None) => {
-            report(&format!("{name}: no entry in the config"));
+            report(&format!("{name}: no entry in the config"), log_file);
             return Ok(Vec::new());
         }
     };
     let mut variables = vec![(SCRIPT_PATH_VARIABLE, as_wine_path(&script))];
+    if !log_file {
+        // The user's config isn't where the stub looks for it in Wine.
+        variables.push((LOG_VARIABLE, "0".into()));
+    }
     let proxy_dll = entry.and_then(|entry| entry.proxy_dll);
     let Some(library) = proxy_dll else {
         // The game's folder may have been set up by hand.

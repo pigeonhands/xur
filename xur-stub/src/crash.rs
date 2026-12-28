@@ -236,15 +236,17 @@ mod unix {
         if INSTALLED.swap(true, Ordering::AcqRel) {
             return;
         }
-        // SAFETY: the path is a NUL-terminated string.
-        let log = unsafe {
-            libc::open(
-                crate::LOG_FILE_PATH_C.as_ptr(),
-                libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC,
-                0o644,
-            )
-        };
-        LOG_FD.store(log, Ordering::Release);
+        if crate::LOG_FILE.is_on() {
+            // SAFETY: the path is a NUL-terminated string.
+            let log = unsafe {
+                libc::open(
+                    crate::LOG_FILE_PATH_C.as_ptr(),
+                    libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC,
+                    0o644,
+                )
+            };
+            LOG_FD.store(log, Ordering::Release);
+        }
         for signal in CRASH_SIGNALS {
             install_for(signal);
         }

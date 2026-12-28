@@ -21,6 +21,8 @@ struct State {
     file: Option<File>,
     /// The lines held back, while they are.
     held: Option<String>,
+    /// Whether the file is left alone and lines go nowhere.
+    off: bool,
 }
 
 impl LogFile {
@@ -30,8 +32,21 @@ impl LogFile {
             state: Mutex::new(State {
                 file: None,
                 held: None,
+                off: false,
             }),
         }
+    }
+
+    /// Leaves the file alone from now on: it is neither made, emptied nor
+    /// written to.
+    pub(crate) fn turn_off(&self) {
+        self.state().off = true;
+    }
+
+    /// Whether lines are written to the file.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn is_on(&self) -> bool {
+        !self.state().off
     }
 
     /// Holds back the lines written from now on.
@@ -45,6 +60,9 @@ impl LogFile {
     pub(crate) fn start(&self) {
         let mut state = self.state();
         if let Some(held) = state.held.take() {
+            if state.off {
+                return;
+            }
             let _ = std::fs::write(self.path, b"");
             state.append(Path::new(self.path), &held);
         }
@@ -82,6 +100,9 @@ impl LogFile {
 
 impl State {
     fn append(&mut self, path: &Path, text: &str) {
+        if self.off {
+            return;
+        }
         if self.file.is_none() {
             self.file = OpenOptions::new().create(true).append(true).open(path).ok();
         }
@@ -119,6 +140,21 @@ mod tests {
             // A second start, of a script injected later.
             game.start();
             assert_eq!(read(), "init\ncompiled\n");
+        });
+    }
+
+    #[test]
+    fn a_log_turned_off_leaves_the_file_as_it_is() {
+        with_logs("off", |game, _, read| {
+            game.turn_off();
+            assert!(!game.is_on());
+            game.hold();
+            game.write_line(format_args!("init"));
+            game.start();
+            game.write_line(format_args!("compiled"));
+            game.add_line(format_args!("no entry"));
+            game.release();
+            assert_eq!(read(), "last run\n");
         });
     }
 

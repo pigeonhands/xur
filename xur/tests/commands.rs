@@ -323,18 +323,24 @@ fn launch_gives_a_windows_game_its_script_and_no_preload() {
         dir.write("games.toml", config);
         std::process::Command::new(env!("CARGO_BIN_EXE_xur"))
             .args(["stub", "launch", "--config", "games.toml", "--", "sh", "-c"])
-            .arg("echo \"$LD_PRELOAD|$XUR_STUB_PATH|$WINEDLLOVERRIDES\"")
+            .arg("echo \"$LD_PRELOAD|$XUR_STUB_PATH|$WINEDLLOVERRIDES|$XUR_STUB_LOG\"")
             .arg(dir.0.join("Game.exe"))
             .current_dir(&dir.0)
             .env("LD_PRELOAD", "")
             .env("WINEDLLOVERRIDES", "dxgi=n")
+            .env_remove("XUR_STUB_LOG")
             .env_remove("XUR_STUB_PATH")
             .output()
             .unwrap()
     };
     let script = dir.0.canonicalize().unwrap().join("mod.xur");
     let output = launch("[game.Game]\nscript = 'mod.xur'");
-    assert_eq!(stdout(&output), format!("|Z:{}|dxgi=n\n", script.display()));
+    assert_eq!(
+        stdout(&output),
+        format!("|Z:{}|dxgi=n|\n", script.display())
+    );
+    let output = launch("[game.Game]\nscript = 'mod.xur'\n[stub]\nlog = false");
+    assert!(stdout(&output).ends_with("|dxgi=n|0\n"));
     for (config, said) in [
         ("[game.Other]\nscript = 'mod.xur'", "no entry"),
         (
@@ -348,7 +354,7 @@ fn launch_gives_a_windows_game_its_script_and_no_preload() {
         ),
     ] {
         let output = launch(config);
-        assert_eq!(stdout(&output), "||dxgi=n\n", "{config}");
+        assert_eq!(stdout(&output), "||dxgi=n|\n", "{config}");
         assert!(stderr(&output).contains(said), "{}", stderr(&output));
     }
 }

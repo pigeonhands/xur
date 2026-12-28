@@ -143,6 +143,7 @@ proxy_dll = "winhttp"
 enabled = false
 
 [stub]
+log = true
 linux = "~/src/xur/target/release/libxur_stub.so"
 .fi
 .PP
@@ -180,6 +181,13 @@ For a Windows game: have
 put a proxy of this library in the game's folder; see
 .BR xur (1).
 The stub itself doesn't read it.
+.TP
+.BI "[stub] log = " false
+Leave
+.B /tmp/xur\-stub.log
+alone in every program; see
+.BR LOGGING .
+A config beside the host executable that says otherwise comes first.
 .TP
 .BR "[stub] linux" ", " windows
 The stub libraries for
@@ -254,6 +262,15 @@ Each line also goes to standard error with a
 .B [xur-stub]
 prefix. Rust panics inside the stub are logged with their location and
 a backtrace.
+.PP
+The file is written unless a config's
+.B [stub]
+has
+.BR "log = false" ,
+or
+.B XUR_STUB_LOG
+is 0. It is then neither made, emptied nor written to, so one from an earlier
+run stays as it is, and the lines go to standard error only.
 .PP
 An error that has no caller to go to is logged as an
 .B error:
@@ -473,6 +490,9 @@ The script file or directory to run when the stub loads.
 .TP
 .B XUR_STUB_CONFIG
 A config to read in place of the user's central one.
+.TP
+.B XUR_STUB_LOG
+Whether to write the log file, whatever a config says: not if it is 0.
 .TP
 .B XUR_SKIP_LOAD
 The programs the stub does nothing in: file names separated by commas, in any

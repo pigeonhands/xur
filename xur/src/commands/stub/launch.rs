@@ -11,7 +11,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use xur_std::stub_config::{CONFIG_PATH_VARIABLE, StubConfig, central_config_path};
+use xur_std::stub_config::{CONFIG_PATH_VARIABLE, StubConfig, central_config_path, log_enabled};
 use xur_std::stub_install::{ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, SCRIPT_PATH_VARIABLE};
 
 use super::{examples, proton, resolve_library};
@@ -48,15 +48,23 @@ pub(super) fn launch(options: LaunchOptions, command: &[OsString]) -> Result<()>
         .ok_or_else(|| anyhow!("no command to launch"))?;
     let mut game = Command::new(program);
     game.args(arguments);
-    let variables = match proton::windows_game(command) {
-        Some(windows_game) => proton::variables(&options, windows_game, command),
+    let windows_game = proton::windows_game(command);
+    let log_file = log_enabled(
+        windows_game.unwrap_or(Path::new(program)),
+        options.config.as_deref(),
+    );
+    let variables = match windows_game {
+        Some(windows_game) => proton::variables(&options, windows_game, command, log_file),
         None => native_variables(&options),
     };
     match variables {
         Ok(variables) => {
             game.envs(variables);
         }
-        Err(error) => report(&format!("{error:#}; starting the game without the stub")),
+        Err(error) => report(
+            &format!("{error:#}; starting the game without the stub"),
+            log_file,
+        ),
     }
     Err(run(game)).with_context(|| format!("starting {}", program.display()))
 }
@@ -77,10 +85,14 @@ fn run(_game: Command) -> std::io::Error {
     )
 }
 
-/// Says `message` on standard error and in the stub's log: a launcher shows
-/// neither, but the log is where one looks when nothing ran.
-pub(super) fn report(message: &str) {
+/// Says `message` on standard error and, unless it is turned off, in the
+/// stub's `log_file`: a launcher shows neither, but the log is where one looks
+/// when nothing ran.
+pub(super) fn report(message: &str, log_file: bool) {
     eprintln!("xur stub launch: {message}");
+    if !log_file {
+        return;
+    }
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

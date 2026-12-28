@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 
 use xur_std::stub_config::{CONFIG_FILE_NAME, Game, StubConfig, central_config_path, names};
-use xur_std::stub_install::{ELF_LIBRARY_FILE_NAME, SCRIPT_PATH_VARIABLE};
+use xur_std::stub_install::{ELF_LIBRARY_FILE_NAME, LOG_VARIABLE, SCRIPT_PATH_VARIABLE};
 
 use super::launch::{read_config, stub_library};
 
@@ -115,8 +115,13 @@ fn variables_line(game: &Game, config: &StubConfig) -> Result<String> {
             game.name
         );
     };
+    // The stub finds a config of the game's own, but in Wine not the user's.
+    let log = match config.log {
+        Some(false) => format!("{LOG_VARIABLE}=0 "),
+        Some(true) | None => String::new(),
+    };
     Ok(format!(
-        "WINEDLLOVERRIDES={} {SCRIPT_PATH_VARIABLE}={} {STEAM_COMMAND}",
+        "{log}WINEDLLOVERRIDES={} {SCRIPT_PATH_VARIABLE}={} {STEAM_COMMAND}",
         quoted(&format!("{library}=n,b")),
         quoted(&format!("Z:{script}"))
     ))
@@ -173,6 +178,12 @@ mod tests {
             line("Windows").unwrap(),
             "WINEDLLOVERRIDES=winhttp=n,b XUR_STUB_PATH=Z:/mods/w.xur %command%"
         );
+        let quiet = StubConfig {
+            log: Some(false),
+            ..config.clone()
+        };
+        let line_when_quiet = variables_line(entry(&quiet, "Windows").unwrap(), &quiet).unwrap();
+        assert!(line_when_quiet.starts_with("XUR_STUB_LOG=0 WINEDLLOVERRIDES="));
         assert!(line("Bare").is_err());
         let unknown = entry(&config, "other").unwrap_err().to_string();
         assert!(

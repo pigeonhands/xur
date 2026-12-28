@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::stub_install::LOG_VARIABLE;
+
 /// The file name of a stub config, in a game's folder and in the user's
 /// config directory.
 pub const CONFIG_FILE_NAME: &str = "xur-stub.toml";
@@ -46,6 +48,9 @@ pub struct StubConfig {
     pub games: Vec<Game>,
     /// The stub libraries to use in place of the installed ones.
     pub stub: StubLibraries,
+    /// Whether the stub writes its log file, where the config says:
+    /// `log` in `[stub]`.
+    pub log: Option<bool>,
 }
 
 /// What to run in one program.
@@ -93,6 +98,7 @@ struct GameTable {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct StubTable {
+    log: Option<bool>,
     linux: Option<String>,
     windows: Option<String>,
 }
@@ -142,6 +148,7 @@ impl StubConfig {
                 linux: file.stub.linux.map(absolute).transpose()?,
                 windows: file.stub.windows.map(absolute).transpose()?,
             },
+            log: file.stub.log,
         })
     }
 
@@ -231,10 +238,11 @@ pub enum Lookup {
     NotListed(Vec<StubConfig>),
 }
 
-/// Looks `program`, an executable's path, up in the config in its folder and
-/// then in `config`, or the central one where that isn't given. A config
-/// that isn't there is passed over, unless it was given.
-pub fn find_game(program: &Path, config: Option<&Path>) -> Result<Lookup, String> {
+/// The configs that count for `program`, an executable's path, the first
+/// one first: the one in its folder, and then `config`, or the central one
+/// where that isn't given. One that isn't there is left out, unless it was
+/// given.
+fn configs_for(program: &Path, config: Option<&Path>) -> impl Iterator<Item = PathBuf> {
     let in_folder = program
         .parent()
         .map(|folder| folder.join(CONFIG_FILE_NAME))
@@ -243,8 +251,32 @@ pub fn find_game(program: &Path, config: Option<&Path>) -> Result<Lookup, String
         Some(config) => Some(config.to_owned()),
         None => central_config_path().filter(|path| path.is_file()),
     };
+    in_folder.into_iter().chain(central)
+}
+
+/// Whether the stub in `program` writes its log file: as [`LOG_VARIABLE`]
+/// says, or else the first config with a `log` (`config` is as for
+/// [`find_game`]), or else yes. A config that can't be read counts as a yes,
+/// so that the log can say what is wrong with it.
+pub fn log_enabled(program: &Path, config: Option<&Path>) -> bool {
+    match std::env::var_os(LOG_VARIABLE) {
+        Some(value) => value != "0",
+        None => log_configured(program, config),
+    }
+}
+
+fn log_configured(program: &Path, config: Option<&Path>) -> bool {
+    configs_for(program, config)
+        .find_map(|path| StubConfig::read(&path).map_or(Some(true), |config| config.log))
+        .unwrap_or(true)
+}
+
+/// Looks `program`, an executable's path, up in the config in its folder and
+/// then in `config`, or the central one where that isn't given. A config
+/// that isn't there is passed over, unless it was given.
+pub fn find_game(program: &Path, config: Option<&Path>) -> Result<Lookup, String> {
     let mut read = Vec::new();
-    for path in in_folder.into_iter().chain(central) {
+    for path in configs_for(program, config) {
         let config = StubConfig::read(&path)?;
         if let Some(game) = config.game_of(program) {
             let game = game.clone();
@@ -333,6 +365,25 @@ mod tests {
         }
         let config = parse("[game.a]\nscript = 'a'\nproxy_dll = 'WinHttp.DLL'").unwrap();
         assert_eq!(config.games[0].proxy_dll.as_deref(), Some("WinHttp"));
+    }
+
+    #[test]
+    fn the_log_is_on_unless_the_first_config_that_says_turns_it_off() {
+        let folder = std::env::temp_dir().join(format!("xur-log-config-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let given = folder.join("given.toml");
+        let enabled = |own: &str, config: &str| {
+            std::fs::write(folder.join(CONFIG_FILE_NAME), own).unwrap();
+            std::fs::write(&given, config).unwrap();
+            log_configured(&folder.join("game"), Some(&given))
+        };
+        assert!(enabled("", ""));
+        assert!(!enabled("", "[stub]\nlog = false"));
+        assert!(!enabled("[game.game]\nscript = 'a'", "[stub]\nlog = false"));
+        assert!(enabled("[stub]\nlog = true", "[stub]\nlog = false"));
+        assert!(!enabled("[stub]\nlog = false", ""));
+        assert!(enabled("", "[stub]\nlog = 'no'"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

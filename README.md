@@ -729,7 +729,8 @@ script = "~/mods/ror2/main.xur"
 proxy_dll = "winhttp"             # Windows games: see below
 enabled = false                   # keep the entry, run nothing
 
-[stub]                            # optional: a stub that isn't the installed one
+[stub]                            # optional, for every game
+log = true                        # false: don't write /tmp/xur-stub.log
 linux = "~/src/xur/target/release/libxur_stub.so"
 windows = "~/src/xur/target/x86_64-pc-windows-gnu/release/xur_stub.dll"
 ```
@@ -740,6 +741,7 @@ windows = "~/src/xur/target/x86_64-pc-windows-gnu/release/xur_stub.dll"
 | `script` | What to run. `~` is your home directory; a relative path starts at the config's own folder. |
 | `enabled` | `false` turns the game off: nothing runs in it. `true` when left out. |
 | `proxy_dll` | For a Windows game under Proton: the library `xur stub launch` makes a proxy of in the game's folder, to load the stub. Left out, it installs nothing. |
+| `[stub]` `log` | `false` keeps the stub from writing `/tmp/xur-stub.log`. `true` when left out. `XUR_STUB_LOG=0` or `=1` overrides it for one launch. |
 | `[stub]` `linux`, `windows` | The stub libraries `xur stub launch` uses. |
 
 A game's folder can have an `xur-stub.toml` of its own, beside the executable.

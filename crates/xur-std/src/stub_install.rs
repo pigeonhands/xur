@@ -37,6 +37,10 @@ pub const RUN_SCRIPT_SYMBOL: &str = "xur_stub_run";
 /// stub runs.
 pub const SCRIPT_PATH_VARIABLE: &str = "XUR_STUB_PATH";
 
+/// The environment variable saying whether the stub writes to
+/// [`LOG_FILE_PATH`], whatever a config's `log` says: not if it is `0`.
+pub const LOG_VARIABLE: &str = "XUR_STUB_LOG";
+
 /// The environment variable naming the programs a preloaded stub does
 /// nothing in: file names separated by commas, in any case, with or without
 /// `.exe`. It takes the place of [`DEFAULT_SKIPPED_PROGRAMS`]; set to nothing,

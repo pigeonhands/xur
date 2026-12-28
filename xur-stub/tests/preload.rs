@@ -102,6 +102,35 @@ fn a_config_has_the_script_run_in_the_listed_program_only() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The log file is shared by every stub on the machine, so what is looked for
+/// in it is the name of this test's script.
+#[test]
+fn a_config_can_keep_the_stub_from_writing_its_log_file() {
+    let folder = std::env::temp_dir().join(format!("xur-no-log-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("quiet.xur"), "fn stub_main() {}").unwrap();
+    let config = folder.join("config.toml");
+    std::fs::write(
+        &config,
+        "[game.sleep]\nscript = 'quiet.xur'\n[stub]\nlog = false",
+    )
+    .unwrap();
+    let output = Command::new("sleep")
+        .arg("1")
+        .env("LD_PRELOAD", stub_library())
+        .env("XUR_STUB_CONFIG", &config)
+        .env_remove(xur_stub::SCRIPT_PATH_VARIABLE)
+        .env_remove(xur_stub::LOG_VARIABLE)
+        .output()
+        .unwrap();
+    let script = folder.join("quiet.xur").display().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("starting {script}")), "{stderr}");
+    let log = std::fs::read_to_string(xur_stub::LOG_FILE_PATH).unwrap_or_default();
+    assert!(!log.contains(&script), "{log}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A script's thread that nothing joins, in a script that never returns.
 #[test]
 fn the_error_of_a_thread_nothing_joins_is_logged() {

@@ -56,6 +56,9 @@
 //! subscriber the script installed. A Rust panic is logged with its location
 //! and a backtrace.
 //!
+//! `log = false` in the config's `[stub]`, or `XUR_STUB_LOG=0`, leaves the file
+//! alone: the lines then go to stderr only.
+//!
 //! On Unix a fatal signal (`SIGSEGV`, `SIGBUS`, `SIGABRT`) is logged with
 //! its registers and the module it happened in, and then passed to whatever
 //! handled it before the stub was loaded: the host's own handling of the
@@ -122,7 +125,7 @@ pub use stub::{MODULE_FEATURES, register as register_modules};
 /// that load it: defined in [`xur_std::stub_install`], which a tool can read
 /// without linking the stub.
 pub use xur_std::stub_install::{
-    DEFAULT_SKIPPED_PROGRAMS, ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, LOG_FILE_PATH_C,
+    DEFAULT_SKIPPED_PROGRAMS, ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, LOG_FILE_PATH_C, LOG_VARIABLE,
     PE_LIBRARY_FILE_NAME, RUN_SCRIPT_SYMBOL, SCRIPT_PATH_VARIABLE, SKIPPED_PROGRAMS_VARIABLE,
     SYSTEM_LIBRARY_DIRECTORIES,
 };
@@ -185,6 +188,10 @@ fn init() {
         return;
     }
     xur_std::set_invoked_by("stub");
+    // Before the crash handler, which opens the file.
+    if !script_source::writes_log() {
+        LOG_FILE.turn_off();
+    }
     LOG_FILE.hold();
     crash::install_crash_handler();
     // Log Rust panics (message, location, backtrace) to the log file. A panic that

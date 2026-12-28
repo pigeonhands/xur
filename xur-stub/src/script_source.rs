@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use xur_std::stub_config::{CONFIG_FILE_NAME, CONFIG_PATH_VARIABLE, Lookup, StubConfig, find_game};
+use xur_std::stub_config::{
+    CONFIG_FILE_NAME, CONFIG_PATH_VARIABLE, Lookup, StubConfig, find_game, log_enabled,
+};
 use xur_std::stub_install::SCRIPT_PATH_VARIABLE;
 
 /// What the stub is to do in this program.
@@ -24,8 +26,19 @@ pub(crate) fn script_source() -> Result<ScriptSource, String> {
         return existing(path, SCRIPT_PATH_VARIABLE).map(ScriptSource::Run);
     }
     let program = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let config = std::env::var_os(CONFIG_PATH_VARIABLE).map(PathBuf::from);
-    source_for(&program, config.as_deref())
+    source_for(&program, given_config().as_deref())
+}
+
+/// Whether this program's configs have the stub write its log file. They
+/// count whatever names the script.
+pub(crate) fn writes_log() -> bool {
+    let program = std::env::current_exe().unwrap_or_default();
+    log_enabled(&program, given_config().as_deref())
+}
+
+/// The config that takes the central one's place, if one is named.
+fn given_config() -> Option<PathBuf> {
+    std::env::var_os(CONFIG_PATH_VARIABLE).map(PathBuf::from)
 }
 
 /// The scripts of `program`, by the config in its directory, the one at

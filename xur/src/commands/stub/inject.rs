@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use pewter::elf::ElfFile;
 use procodile::{Access, Address, LoadMethod, Process, ProcessHandle};
 
+use xur_std::stub_config::log_enabled;
 use xur_std::stub_install::{LOG_FILE_PATH, RUN_SCRIPT_SYMBOL as STUB_ENTRY};
 
 use super::resolve_stub;
@@ -132,6 +133,8 @@ pub(super) fn inject(
         .context("starting xur_stub_run in the target")?;
 
     println!("injected {} — running {}", stub.display(), script.display());
-    println!("logs: {LOG_FILE_PATH}");
+    if log_enabled(Path::new(""), None) {
+        println!("logs: {LOG_FILE_PATH}");
+    }
     Ok(())
 }

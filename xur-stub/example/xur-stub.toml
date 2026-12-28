@@ -20,7 +20,11 @@ script = "ror2/main.xur"
 # game's folder. Without this line it changes nothing there.
 proxy_dll = "winhttp"
 
-# The stub libraries to use, where they aren't the installed ones.
+# What applies to every game.
 [stub]
+# Whether the stub writes what it does, and what goes wrong, to
+# /tmp/xur-stub.log.
+log = true
+# The stub libraries to use, where they aren't the installed ones.
 # linux = "~/src/xur/target/release/libxur_stub.so"
 # windows = "~/src/xur/target/x86_64-pc-windows-gnu/release/xur_stub.dll"
