@@ -716,7 +716,12 @@ pub(crate) fn build_inner(
                     let done = field_access::emit_field_access(&mut b, ctx, &vars, access);
                     rejoin = Some((ii + access.instructions - 1, done));
                 }
+                let pushed = analysis
+                    .list_pushes
+                    .get(&(bi, ii))
+                    .map(|push| direct::emit_push_item(&mut b, ctx, &vars, push));
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
+                direct::emit_done(&mut b, pushed);
                 emit_changed_kind(&mut b, ctx, &inst.kind);
                 if let Some((_, done)) = rejoin.take_if(|(last, _)| *last == ii) {
                     b.ins().jump(done, &[]);

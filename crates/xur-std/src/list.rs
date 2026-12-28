@@ -24,7 +24,7 @@ pub(crate) fn register(registry: &Registry) {
         .method("is_empty", |list: &[Value]| -> bool { list.is_empty() })
         .raw_method_sig(
             "push",
-            RawSig::new().param("item", TypeDesc::T),
+            RawSig::new().param("item", TypeDesc::T).appends_item(),
             |cx, args| {
                 let (list, [item]) = receiver(args)? else {
                     return arity(1);

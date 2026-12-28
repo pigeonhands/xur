@@ -202,3 +202,133 @@ differential!(
         io::println("{} {}", xs[0] + xs[1] + xs[2] + xs[3], xs.len() / 500);
     }"#
 );
+
+differential!(
+    pushes_onto_lists_of_every_sort,
+    ["fill", "result", "main::loop#0"],
+    "[1, 2] [1, 2] [1.5, 2] [true, true] [\"a\", 1, 2]\n() 1\n20001\n",
+    r#"
+    use std::io;
+    #[jit(always)]
+    fn fill(wide: [i64], small: [u8], floats: [f32], flags: [bool], mixed: _) {
+        let half = 1.5;
+        for i in 1..3 {
+            wide.push(i);
+            small.push(i);
+            floats.push(half);
+            flags.push(i > 0);
+            mixed.push(i);
+            half = half + 0.5;
+        }
+    }
+    #[jit(always)]
+    fn result(xs: [i64], n: i64) { let unit = xs.push(n); unit }
+    fn main() {
+        let wide: [i64] = [];
+        let small: [u8] = [];
+        let floats: [f32] = [];
+        let flags: [bool] = [];
+        let mixed: _ = ["a", 1];
+        mixed.remove(1);
+        fill(wide, small, floats, flags, mixed);
+        io::println("{} {} {} {} {}", wide, small, floats, flags, mixed);
+        let one: [i64] = [];
+        io::println("{} {}", result(one, 4), one.len());
+        let xs = [];
+        let i = 0;
+        while i <= 20000 { xs.push(i); i = i + 1; }
+        io::println("{}", xs.len());
+    }"#
+);
+
+differential!(
+    a_method_named_push_that_is_not_a_lists,
+    ["add"],
+    "12\n[1, 7]\n",
+    r#"
+    use std::io;
+    struct Total { sum: i64 }
+    impl Total { fn push(self, n: i64) -> i64 { self.sum + n } }
+    #[jit(always)]
+    fn add(to: _, n: i64) { to.push(n) }
+    fn main() {
+        io::println("{}", add(Total { sum: 5 }, 7));
+        let xs = [1];
+        add(xs, 7);
+        io::println("{}", xs);
+    }"#
+);
+
+/// A push of what the list can't hold, and one onto the list a loop goes
+/// over, raise as they do interpreted.
+#[test]
+fn pushes_left_to_the_method_raise_the_same() {
+    for (list, push) in [
+        (
+            "let xs: [u8] = [];",
+            "xs.push(if i < 30000 { 1 } else { 300 })",
+        ),
+        (
+            "let xs: [i64] = [1];",
+            "if i == 30000 { for x in xs { xs.push(i); } }",
+        ),
+        ("let xs = [1];", "xs.push(i, i)"),
+    ] {
+        let src = format!(
+            r#"fn main() {{
+                {list}
+                let i: i64 = 0;
+                while i <= 30000 {{ {push}; i = i + 1; }}
+            }}"#
+        );
+        same_compiled_and_interpreted(&src, &[]);
+    }
+}
+
+/// The host puts its own `push` in the place of the lists' while compiled
+/// code is pushing: the pushes after that are calls of it.
+#[test]
+fn a_push_the_host_replaces_is_called() {
+    use xur_runtime::{BuiltinType, RawSig, Value};
+    let source = r#"
+        #[jit(always)]
+        fn fill(xs: [i64]) {
+            for i in 0..5 {
+                if i == 3 { host::replace_push(); }
+                xs.push(i);
+            }
+        }
+        fn main() {
+            let xs: [i64] = [];
+            fill(xs);
+            std::io::println("{}", xs);
+        }"#;
+    let registry = Arc::new(xur_std::registry());
+    let replaced = Arc::downgrade(&registry);
+    registry.module("host").function("replace_push", move || {
+        let registry = replaced.upgrade().unwrap();
+        registry
+            .builtin(BuiltinType::List)
+            .raw_method_sig("push", RawSig::new(), |_, _| Ok(Value::Unit));
+    });
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", source)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let output = Output::default();
+    let vm = Vm::new(program, registry, Box::new(output.clone()));
+    let compiled: Arc<Mutex<Vec<String>>> = Arc::default();
+    let names = Arc::clone(&compiled);
+    vm.set_jit_events(Box::new(move |event: &JitEvent| {
+        if matches!(event.outcome, JitOutcome::Compiled) {
+            names.lock().unwrap().push(event.name.clone());
+        }
+    }));
+    vm.run_main().unwrap();
+    assert_eq!(*output.0.lock().unwrap(), b"[0, 1, 2]\n");
+    assert_eq!(*compiled.lock().unwrap(), ["fill"]);
+}

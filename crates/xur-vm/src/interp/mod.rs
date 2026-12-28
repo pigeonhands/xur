@@ -165,6 +165,10 @@ pub(crate) struct Interp<'s> {
     /// [`closure_jit`]).
     #[cfg(feature = "jit")]
     closure_jit: std::collections::HashMap<usize, closure_jit::ClosureDecision>,
+    /// The method of lists last found to be their own `push`, as its name's
+    /// id, and the registry's epoch then: true while that is unchanged.
+    #[cfg(feature = "jit")]
+    list_push: std::cell::Cell<Option<(u64, u32)>>,
     /// How many more times this interpreter goes round loops before it
     /// counts them towards the function that is looping (see [`loop_jit`]).
     #[cfg(feature = "jit")]
@@ -320,6 +324,8 @@ impl<'s> Interp<'s> {
             jit_counts: std::collections::HashMap::new(),
             #[cfg(feature = "jit")]
             closure_jit: learnt.closure_jit,
+            #[cfg(feature = "jit")]
+            list_push: std::cell::Cell::new(None),
             #[cfg(feature = "jit")]
             loop_rounds_left: loop_jit::ROUNDS_PER_COUNT,
             #[cfg(feature = "jit")]

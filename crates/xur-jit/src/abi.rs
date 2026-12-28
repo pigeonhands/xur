@@ -436,6 +436,13 @@ pub enum Helper {
     /// `(base, index, bits, kind) -> done`.
     #[strum(serialize = "xur_jit_write_item")]
     WriteItem,
+    /// Adds a number or bool to the end of a list that has a type. Answers 0
+    /// as [`WriteItem`](Self::WriteItem) does, for
+    /// [`MethodCall`](Self::MethodCall), as it also does if a list's method
+    /// `sym` isn't the one that does this. `(interp, base, sym, bits, kind) ->
+    /// done`.
+    #[strum(serialize = "xur_jit_push_item")]
+    PushItem,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
     #[strum(serialize = "xur_jit_fround")]
     Fround,
@@ -526,6 +533,7 @@ impl Helper {
             Helper::WriteField => &[Ptr, Ptr, Ptr, I64, I32],
             Helper::ReadItem => &[Ptr, I64, Ptr, I32],
             Helper::WriteItem => &[Ptr, I64, I64, I32],
+            Helper::PushItem => &[Ptr, Ptr, I32, I64, I32],
             Helper::Fround => &[F64],
             Helper::Frem => &[F64, F64],
             Helper::Enter => &[Ptr, Ptr],
@@ -579,6 +587,7 @@ impl Helper {
             | Helper::WriteField
             | Helper::ReadItem
             | Helper::WriteItem
+            | Helper::PushItem
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

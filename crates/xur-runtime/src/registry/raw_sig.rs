@@ -19,6 +19,8 @@ pub struct RawSig {
     /// What the LSP infers the result to be, when `ret` isn't a shape it can
     /// read (`list<T>` from a list: [`XurType::List`] of `Param(0)`).
     pub lsp: Option<XurType>,
+    /// Set by [`appends_item`](Self::appends_item).
+    pub appends_item: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,14 @@ impl RawSig {
     /// The return type as the LSP should infer it.
     pub fn lsp(mut self, ty: XurType) -> Self {
         self.lsp = Some(ty);
+        self
+    }
+
+    /// Says that this method of a list does nothing but check its one
+    /// argument with [`Context::admit`] and add it to the end of the list, so
+    /// compiled code may add an item that needs no check without calling it.
+    pub fn appends_item(mut self) -> Self {
+        self.appends_item = true;
         self
     }
 

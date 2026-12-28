@@ -106,6 +106,53 @@ pub(super) extern "C" fn write_item(base: *const u8, index: i64, bits: i64, kind
     replace(item, as_written(unsafe { rebuild_value(bits, kind) }, ty))
 }
 
+/// Adds the number or bool in a cell of `kind` to the list at `base`, if the
+/// list has a type and its method `sym` is the one that does that.
+pub(super) extern "C" fn push_item(
+    interp: *mut u8,
+    base: *const u8,
+    sym: u32,
+    bits: i64,
+    kind: u32,
+) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp`.
+    if !is_list_push(unsafe { &*(interp as *const Interp) }, sym) {
+        return 0;
+    }
+    // SAFETY: `base` is a live borrowed `*const Value`.
+    let Value::List(list) = (unsafe { &*(base as *const Value) }) else {
+        return 0;
+    };
+    let mut list = lock(list);
+    let ListElem::Typed(ty) = &list.elem else {
+        return 0;
+    };
+    // SAFETY: the JIT passes a cell that isn't a heap one.
+    match as_written(unsafe { rebuild_value(bits, kind) }, ty) {
+        Some(item) => {
+            list.items.push(item);
+            1
+        }
+        None => 0,
+    }
+}
+
+/// Whether a list's method `sym` adds an item to its end. The host can
+/// register another in its place at any time, so this is looked up again
+/// whenever the registry has changed.
+fn is_list_push(interp: &Interp, sym: u32) -> bool {
+    let registry = &interp.shared.registry;
+    let asked = (registry.epoch(), sym);
+    if interp.list_push.get() == Some(asked) {
+        return true;
+    }
+    let is_push = crate::jit_native_results::is_list_push(registry, Symbol::from_u32(sym));
+    if is_push {
+        interp.list_push.set(Some(asked));
+    }
+    is_push
+}
+
 /// Writes `value` to `*result` as a cell of `kind`, if there is one and it is
 /// of that kind.
 ///

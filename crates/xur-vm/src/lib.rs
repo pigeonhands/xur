@@ -1064,6 +1064,10 @@ impl xur_jit::FnSource for JitFns<'_> {
         }
     }
 
+    fn is_list_push(&self, method: Symbol) -> bool {
+        jit_native_results::is_list_push(&self.0.registry, method)
+    }
+
     fn native_method_result(
         &self,
         receiver: &xur_bytecode::RtType,

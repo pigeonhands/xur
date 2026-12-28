@@ -33,6 +33,7 @@ use xur_bytecode::{
 use crate::FnSource;
 use crate::abi::CellKind;
 use crate::field_access::FieldAccess;
+use crate::list_push::ListPush;
 use crate::loops::{RangeLoops, recognize_range_loops};
 use crate::reject::{Reject, variant_name};
 use crate::untyped_ints::{
@@ -124,6 +125,9 @@ pub(crate) struct Analysis {
     /// The fields the code reads and writes through a pointer itself, by
     /// block and instruction (see [`crate::field_access`]).
     pub(crate) field_accesses: HashMap<(usize, usize), FieldAccess>,
+    /// The method calls that push a number onto a list, by block and
+    /// instruction (see [`crate::list_push`]).
+    pub(crate) list_pushes: HashMap<(usize, usize), ListPush>,
 }
 
 /// Analyses `function` for compilation, or returns `None` if it isn't in the
@@ -862,6 +866,7 @@ pub(crate) fn analyze_with_captures(
             int_literals: &int_literals,
         },
     );
+    let list_pushes = crate::list_push::plan(function, source, &types);
     Ok(Analysis {
         types,
         params,
@@ -883,6 +888,7 @@ pub(crate) fn analyze_with_captures(
         returns_untyped,
         declared_results,
         field_accesses,
+        list_pushes,
     })
 }
 

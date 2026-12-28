@@ -112,6 +112,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::WriteField.name(), write_field as *const u8),
         (Helper::ReadItem.name(), read_item as *const u8),
         (Helper::WriteItem.name(), write_item as *const u8),
+        (Helper::PushItem.name(), push_item as *const u8),
         (Helper::RecordTry.name(), record_try as *const u8),
         (Helper::IsTryUnwrap.name(), is_try_unwrap as *const u8),
         (

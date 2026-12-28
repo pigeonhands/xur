@@ -1,4 +1,4 @@
-//! The result types of native methods, for the JIT.
+//! What the JIT is told of native methods, mostly their result types.
 //!
 //! A method registered in Rust declares its return type: in the signature
 //! its Rust types give it, or, for a raw one, in the signature written beside
@@ -42,6 +42,17 @@ pub(crate) fn native_method_result(
         (None, None) => return None,
     };
     result_type(declared)
+}
+
+/// Whether a list's method `method` is registered as the one that adds an
+/// item to its end. Registering another by that name changes that.
+pub(crate) fn is_list_push(registry: &Registry, method: Symbol) -> bool {
+    registry
+        .builtin_method_sym(BuiltinType::List, method)
+        .is_some_and(|id| {
+            let signature = &registry.function(id).raw_sig;
+            signature.as_ref().is_some_and(|sig| sig.appends_item)
+        })
 }
 
 /// The builtin type whose methods a value of `prim` dispatches to.

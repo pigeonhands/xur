@@ -126,6 +126,7 @@ mod group;
 mod group_tests;
 mod guarded_variants;
 mod integer_registers;
+mod list_push;
 mod loops;
 mod memory;
 mod options;
@@ -225,6 +226,14 @@ pub trait FnSource {
     /// it.
     fn method(&self, _adt: u32, _method: xur_span::Symbol) -> Option<u32> {
         None
+    }
+
+    /// Whether `method`, called on a list, is now the one that adds an item
+    /// to its end: compiled code then tries [`Helper::PushItem`] first, which
+    /// checks that it still is. Defaults to `false`, which leaves every such
+    /// call to the VM; the VM overrides it from its registry.
+    fn is_list_push(&self, _method: xur_span::Symbol) -> bool {
+        false
     }
 
     /// The type every call of the native method `receiver.method(..)`
@@ -395,6 +404,10 @@ impl FnSource for ClosureSource<'_> {
 
     fn method(&self, adt: u32, method: xur_span::Symbol) -> Option<u32> {
         self.outer.method(adt, method)
+    }
+
+    fn is_list_push(&self, method: xur_span::Symbol) -> bool {
+        self.outer.is_list_push(method)
     }
 
     fn native_method_result(&self, receiver: &RtType, method: xur_span::Symbol) -> Option<RtType> {

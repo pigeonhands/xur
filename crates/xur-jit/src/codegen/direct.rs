@@ -7,6 +7,7 @@
 //! emitted, when the access isn't of that sort.
 
 use super::*;
+use crate::list_push::ListPush;
 use cranelift::codegen::ir::MemFlagsData;
 
 /// `dst = base.field`.
@@ -76,6 +77,40 @@ pub(super) fn emit_write_item(
         .ins()
         .call(ctx.helper(Helper::WriteItem), &[base, index, cell, kind]);
     Some(unless_done(b, call))
+}
+
+/// `push.list.push(push.item)`.
+pub(super) fn emit_push_item(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    push: &ListPush,
+) -> Block {
+    let list = b.use_var(vars[push.list.0 as usize]);
+    let (cell, kind) = emit_bits(b, ctx, vars, push.item);
+    let method = b.ins().iconst(types::I32, i64::from(push.method.as_u32()));
+    let args = [ctx.interp, list, method, cell, kind];
+    let call = b.ins().call(ctx.helper(Helper::PushItem), &args);
+    let answer = b.inst_results(call)[0];
+    let direct = b.create_block();
+    let full = b.create_block();
+    let done = b.create_block();
+    b.set_cold_block(full);
+    b.ins().brif(answer, direct, &[], full, &[]);
+    b.switch_to_block(direct);
+    match push.result {
+        Some(result) if ctx.ty(result).is_heap() => {
+            emit_heap_scalar_const(b, ctx, vars, result, &Constant::Unit);
+        }
+        Some(result) => {
+            let unit = typed_zero(b, ctx.ty(result));
+            b.def_var(vars[result.0 as usize], unit);
+        }
+        None => {}
+    }
+    b.ins().jump(done, &[]);
+    b.switch_to_block(full);
+    done
 }
 
 /// Ends the full access begun after one of the above, leaving the builder
