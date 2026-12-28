@@ -490,3 +490,34 @@ fn add_game_can_write_in_the_games_folder() {
     assert!(stderr(&output).contains("game/xur-stub.toml lists it already"));
     assert!(!dir.0.join("config").exists());
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn add_game_takes_the_name_steam_shows() {
+    let dir = with_game("add-game-steam");
+    let steamapps = ".local/share/Steam/steamapps";
+    std::fs::create_dir_all(dir.0.join(steamapps).join("common")).unwrap();
+    let installed = dir.0.join(steamapps).join("common/Mega Folder");
+    std::fs::rename(dir.0.join("game"), installed).unwrap();
+    dir.write(
+        &format!("{steamapps}/appmanifest_1.acf"),
+        "\"AppState\"\n{\n\t\"name\"\t\t\"Mega: Game™\"\n\t\"installdir\"\t\t\"Mega Folder\"\n}\n",
+    );
+    let add = |game: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_xur"))
+            .args(["stub", "add-game", game])
+            .current_dir(&dir.0)
+            .env("XDG_CONFIG_HOME", dir.0.join("config"))
+            .env("HOME", &dir.0)
+            .output()
+            .unwrap()
+    };
+    let unknown = stderr(&add("mega"));
+    assert!(unknown.contains("  Mega: Game™"), "{unknown}");
+    let missing = stderr(&add("no/such/game"));
+    assert!(missing.contains("no/such/game"), "{missing}");
+    let output = add("mega game");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let config = std::fs::read_to_string(dir.0.join("config/xur/xur-stub.toml")).unwrap();
+    assert!(config.contains("[game.Mega]"), "{config}");
+}

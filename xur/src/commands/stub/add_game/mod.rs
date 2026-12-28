@@ -4,6 +4,7 @@
 
 mod config_entry;
 mod game_program;
+mod steam_library;
 
 use std::path::{Path, PathBuf};
 
@@ -19,10 +20,15 @@ use super::launch_options::launch_line;
 use config_entry::{ConfigScope, GameEntry, ProxySetting};
 use game_program::{GameProgram, Platform};
 
-/// Lists `game` in the config `options` name, or in one in the game's own
+/// Lists `game`, a path or the name Steam shows, in the config `options` name, or in one in the game's own
 /// folder, and prints the launch options to start it with.
 pub(super) fn add_game(game: &Path, options: &LaunchOptions, in_game_folder: bool) -> Result<()> {
-    let program = GameProgram::find(game)?;
+    // A path that leads nowhere is not a name.
+    let is_name = !game.exists() && game.components().count() == 1;
+    let program = match game.to_str() {
+        Some(name) if is_name => GameProgram::find(&steam_library::game_folder(name)?)?,
+        Some(_) | None => GameProgram::find(game)?,
+    };
     let folder = program.folder()?;
     let own_config = folder.join(CONFIG_FILE_NAME);
     let config = match &options.config {

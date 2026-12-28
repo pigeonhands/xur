@@ -54,7 +54,7 @@ For a game, add it to [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stu
 and give Steam the launch options this prints:
 
 ```sh
-xur stub add-game /path/to/the/game
+xur stub add-game "Slay the Spire 2"     # or the game's folder
 ```
 
 The library is loaded into every program the first one starts. It does nothing in

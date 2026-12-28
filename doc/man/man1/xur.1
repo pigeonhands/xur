@@ -487,7 +487,8 @@ in
 .BR xur.stub (7),
 THE CONFIG FILE) and print the launch options to give Steam.
 .I game
-is its folder, or its executable where the folder has several programs.
+is the name Steam shows for it, in any case and without its symbols if you like;
+its folder; or its executable, where the folder has several programs.
 .IP
 The entry is named after the executable. For a Windows game its
 .B proxy_dll
@@ -732,6 +733,14 @@ Print the launch options for a game in
 .RS
 .nf
 xur stub launch\-options SlayTheSpire2
+.fi
+.RE
+.PP
+Have the stub run a script of your own in a game:
+.PP
+.RS
+.nf
+xur stub add\-game "Slay the Spire 2"
 .fi
 .RE
 .PP

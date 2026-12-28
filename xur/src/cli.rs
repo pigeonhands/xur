@@ -99,7 +99,7 @@ pub enum StubCommand {
     /// a script to start from. Nothing that is there already is changed. Then
     /// prints the launch options to give Steam.
     AddGame {
-        /// The game: its folder or its executable.
+        /// The game: its name in Steam, its folder or its executable.
         game: PathBuf,
         /// Run this `.xur` file or directory in it.
         #[arg(long, value_name = "PATH")]

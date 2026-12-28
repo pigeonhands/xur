@@ -675,7 +675,7 @@ and give Steam the same launch options for every game (Properties > General >
 Launch options):
 
 ```sh
-xur stub add-game /path/to/the/game
+xur stub add-game "Slay the Spire 2"
 xur stub launch -- %command%          # the launch options
 ```
 
@@ -723,7 +723,7 @@ is `~/.config/xur/xur-stub.toml` (on Windows `%APPDATA%\xur\xur-stub.toml`), and
 `xur stub add-game` writes it for you:
 
 ```console
-$ xur stub add-game "/games/Risk of Rain 2"
+$ xur stub add-game "Risk of Rain 2"
 added game."Risk of Rain 2" to /home/me/.config/xur/xur-stub.toml
 wrote /home/me/.config/xur/Risk of Rain 2/main.xur, a script to start from
 
@@ -731,7 +731,8 @@ launch options for Steam:
 xur stub launch -- %command%
 ```
 
-Give it the game's folder, or its executable where a folder has several. It finds
+Give it the name Steam shows (case and symbols don't matter), the game's folder, or
+its executable where a folder has several. It finds
 the executable's name, and for a Windows game a DLL to load the stub through. It
 only adds to the end of the file, and writes no script where there is one. 32-bit
 games and Windows Unreal games are refused, as `launch` can't start those.
