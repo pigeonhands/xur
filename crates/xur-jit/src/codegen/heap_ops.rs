@@ -104,6 +104,7 @@ pub(super) fn emit_field_native(
     field: Symbol,
     field_slot: &xur_bytecode::FieldSlot,
 ) {
+    let done = direct::emit_read_field(b, ctx, vars, dst, base, field_slot);
     let base_ptr = b.use_var(vars[base.0 as usize]);
     let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
     let result_ty = ctx.ty(dst);
@@ -133,6 +134,7 @@ pub(super) fn emit_field_native(
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
     b.def_var(vars[dst.0 as usize], value);
+    direct::emit_done(b, done);
 }
 
 /// Emits a field read whose result is itself an *owned heap* `Value` (a string
@@ -430,6 +432,7 @@ pub(super) fn emit_index_native(
     base: Reg,
     index: Reg,
 ) {
+    let done = direct::emit_read_item(b, ctx, vars, dst, base, index);
     let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &[base, index]);
     let n_v = b.ins().iconst(types::I32, 2);
     let result_ty = ctx.ty(dst);
@@ -448,6 +451,7 @@ pub(super) fn emit_index_native(
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
     b.def_var(vars[dst.0 as usize], value);
+    direct::emit_done(b, done);
 }
 
 /// Emits an index read whose result is an *owned heap* `Value` (a list/string
@@ -504,6 +508,7 @@ pub(super) fn emit_set_index(
     index: Reg,
     value: Reg,
 ) {
+    let done = direct::emit_write_item(b, ctx, vars, base, index, value);
     let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &[base, index, value]);
     let n_v = b.ins().iconst(types::I32, 3);
     let call = b.ins().call(
@@ -517,6 +522,7 @@ pub(super) fn emit_set_index(
     b.switch_to_block(bail);
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
+    direct::emit_done(b, done);
 }
 
 /// Emits a check of the heap value `value` against the type at `ty` (a
@@ -637,6 +643,12 @@ pub(super) fn emit_set_field(
         .heap
         .expect("a field assignment implies an owned-heap spill area");
     let bit = heap.slots[dst.0 as usize].expect("a field-assignment dst is an owned slot");
+    // Only a variable's own field is assigned where the struct is.
+    let done = if dst == base {
+        direct::emit_write_field(b, ctx, vars, base, value, field_slot)
+    } else {
+        None
+    };
     let (val_args, val_kinds) = marshal_trampoline_args(b, ctx, vars, &[value]);
     let base_ptr = b.use_var(vars[base.0 as usize]);
     let slot_ptr = b.use_var(vars[dst.0 as usize]);
@@ -667,5 +679,5 @@ pub(super) fn emit_set_field(
     b.switch_to_block(bail);
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
-    // No `def_var`: the slot holds the value and the variable points at the slot.
+    direct::emit_done(b, done);
 }

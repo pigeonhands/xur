@@ -71,7 +71,7 @@ pub(super) extern "C" fn binary_heap(
 
 /// The field `field` of `base`: straight from its place in a struct of the
 /// type the instruction with the cache `slot` last met, else by its name.
-fn read_field(
+fn field_of(
     interp: &mut Interp,
     base: &Value,
     field: xur_span::Symbol,
@@ -108,7 +108,7 @@ pub(super) extern "C" fn field(
         // SAFETY: `field_slot` is the instruction's `FieldSlot`, in the function
         // the JIT keeps alive as long as its code.
         let field_slot = unsafe { &*(field_slot as *const xur_bytecode::FieldSlot) };
-        match read_field(interp, base, xur_span::Symbol::from_u32(sym), field_slot) {
+        match field_of(interp, base, xur_span::Symbol::from_u32(sym), field_slot) {
             Ok(value) => write_native_result(result, result_kind, value, out),
             Err(e) => {
                 // SAFETY: `out` is the caller's result slot; it returns at once.
@@ -140,7 +140,7 @@ pub(super) extern "C" fn field_heap(
         // SAFETY: `field_slot` is the instruction's `FieldSlot`, in the function
         // the JIT keeps alive as long as its code.
         let field_slot = unsafe { &*(field_slot as *const xur_bytecode::FieldSlot) };
-        match read_field(interp, base, xur_span::Symbol::from_u32(sym), field_slot) {
+        match field_of(interp, base, xur_span::Symbol::from_u32(sym), field_slot) {
             Ok(value) => {
                 // SAFETY: the JIT passes an owned slot + its mask.
                 unsafe { jit_store_slot(slot, mask, bit, value) };

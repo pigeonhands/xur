@@ -26,6 +26,7 @@
 mod arith;
 mod build;
 mod calls;
+mod direct;
 mod exits;
 mod field_access;
 mod heap_ops;

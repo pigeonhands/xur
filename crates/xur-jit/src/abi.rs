@@ -412,6 +412,30 @@ pub enum Helper {
     /// `(interp, value, bool_out, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_is_try_unwrap_heap")]
     IsTryUnwrapHeap,
+    /// A number or bool field of a struct, where the instruction's `FieldSlot`
+    /// has its place. Answers 0, having done nothing, for anything else: the
+    /// caller then uses [`Field`](Self::Field). `kind` is the [`CellKind`] to
+    /// read it as. `(base, field_slot, result, kind) -> done`.
+    #[strum(serialize = "xur_jit_read_field")]
+    ReadField,
+    /// Sets a number or bool field of a struct no other value shares, `base`
+    /// being the register's own slot. `bits` is a cell of `kind`. Answers 0
+    /// as [`ReadField`](Self::ReadField) does, for
+    /// [`SetField`](Self::SetField). `(interp, base, field_slot, bits, kind)
+    /// -> done`.
+    #[strum(serialize = "xur_jit_write_field")]
+    WriteField,
+    /// A number or bool item of a list, as [`ReadField`](Self::ReadField)
+    /// reads a field; [`Index`](Self::Index) reads the rest.
+    /// `(base, index, result, kind) -> done`.
+    #[strum(serialize = "xur_jit_read_item")]
+    ReadItem,
+    /// Sets a number or bool item of a list that has a type, as
+    /// [`WriteField`](Self::WriteField) sets a field;
+    /// [`SetIndex`](Self::SetIndex) does the rest.
+    /// `(base, index, bits, kind) -> done`.
+    #[strum(serialize = "xur_jit_write_item")]
+    WriteItem,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
     #[strum(serialize = "xur_jit_fround")]
     Fround,
@@ -498,6 +522,10 @@ impl Helper {
             Helper::IsRecord => &[Ptr, Ptr, I32, I32, I8],
             Helper::RecordArity => &[Ptr, Ptr, I32],
             Helper::PointerTo => &[Ptr, I32],
+            Helper::ReadField => &[Ptr, Ptr, Ptr, I32],
+            Helper::WriteField => &[Ptr, Ptr, Ptr, I64, I32],
+            Helper::ReadItem => &[Ptr, I64, Ptr, I32],
+            Helper::WriteItem => &[Ptr, I64, I64, I32],
             Helper::Fround => &[F64],
             Helper::Frem => &[F64, F64],
             Helper::Enter => &[Ptr, Ptr],
@@ -547,6 +575,10 @@ impl Helper {
             | Helper::RecordArity
             | Helper::IsTryUnwrap
             | Helper::IsTryUnwrapHeap
+            | Helper::ReadField
+            | Helper::WriteField
+            | Helper::ReadItem
+            | Helper::WriteItem
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

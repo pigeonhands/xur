@@ -27,7 +27,7 @@ fn cell_int_kind(kind: CellKind) -> Option<IntKind> {
 /// The kind the compiled code marked a cell with. A number that names none
 /// is a fault in the compiler itself, never a program's doing: it stops the
 /// process (no helper can read a cell it cannot name).
-fn cell_kind(tag: u32) -> CellKind {
+pub(super) fn cell_kind(tag: u32) -> CellKind {
     CellKind::from_repr(tag).unwrap_or_else(|| panic!("jit: no cell kind {tag}"))
 }
 
@@ -100,7 +100,7 @@ pub(super) unsafe fn rebuild_args(args: *const i64, kinds: *const u32, n: u32) -
 ///
 /// An integer literal with no type yet takes the register's, as it would
 /// meeting a typed integer. `isize` and `usize` are held as the 64-bit types.
-fn native_bits(value: &Value, kind: CellKind) -> Option<i64> {
+pub(super) fn native_bits(value: &Value, kind: CellKind) -> Option<i64> {
     match (value, kind) {
         (Value::Unit, CellKind::Unit) => Some(0),
         (Value::Bool(b), CellKind::Bool) => Some(*b as i64),

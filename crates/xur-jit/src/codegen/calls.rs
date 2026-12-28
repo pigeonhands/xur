@@ -188,18 +188,9 @@ pub(super) fn marshal_trampoline_args(
         2,
     ));
     for (i, arg) in args.iter().enumerate() {
-        let arg_ty = ctx.ty(*arg);
-        let v = b.use_var(vars[arg.0 as usize]);
-        let cell = if arg_ty == NativeTy::F32 {
-            b.ins().fpromote(types::F64, v)
-        } else if arg_ty.is_float() || arg_ty.is_heap() {
-            v
-        } else {
-            extend_to_i64(b, v, arg_ty)
-        };
+        let (cell, tag) = emit_cell(b, ctx, vars, *arg);
         b.ins()
             .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
-        let tag = emit_cell_kind(b, ctx, *arg);
         b.ins()
             .stack_store(ctx.ptr_ty, tag, kinds_slot, (i * 4) as i32);
     }
@@ -207,6 +198,26 @@ pub(super) fn marshal_trampoline_args(
         b.ins().stack_addr(ctx.ptr_ty, args_slot, 0),
         b.ins().stack_addr(ctx.ptr_ty, kinds_slot, 0),
     )
+}
+
+/// The cell the value of `reg` crosses to the VM as (an `f64` for a float,
+/// else an `i64`), and its [`CellKind`].
+pub(super) fn emit_cell(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    reg: Reg,
+) -> (Value, Value) {
+    let ty = ctx.ty(reg);
+    let v = b.use_var(vars[reg.0 as usize]);
+    let cell = if ty == NativeTy::F32 {
+        b.ins().fpromote(types::F64, v)
+    } else if ty.is_float() || ty.is_heap() {
+        v
+    } else {
+        extend_to_i64(b, v, ty)
+    };
+    (cell, emit_cell_kind(b, ctx, reg))
 }
 
 /// The [`CellKind`] of the value `reg` holds now.
