@@ -356,3 +356,38 @@ fn compiled_code_raises_what_other_memory_does() {
     let error = run_files(&[("main.xur", src.to_owned())]).error;
     assert_eq!(error.unwrap().message, "nothing at 0x2000");
 }
+
+/// A closure's code is compiled for a pointer to one struct and then given
+/// one to another, null, and one in a page that can't be read.
+#[test]
+fn a_closure_given_other_pointers() {
+    let source = |last: &str| {
+        format!(
+            r#"use std::{{io, mem, ptr}};
+            struct Player {{ health: i32, armor: u8 }}
+            struct Enemy {{ name: u16, #[field(offset = 8)] health: f64 }}
+            fn main() {{
+                let page = mem::alloc_page(4096);
+                let player = page as *Player;
+                player.health = 7;
+                let enemy = (page + 64) as *Enemy;
+                enemy.health = 2.5;
+                let health = |p| p.health;
+                let sum = 0;
+                for i in 0..3000 {{ sum = sum + health(player); }}
+                io::println("{{}} {{}} {{}}", sum, health(enemy), health(player));
+                {last}
+            }}"#
+        )
+    };
+    for last in [
+        "",
+        "health(ptr::null() as *Player);",
+        "health(ptr::null());",
+    ] {
+        assert_eq!(
+            same_compiled_and_interpreted(&source(last), &["main::closure#0"]),
+            "21000 2.5 7\n"
+        );
+    }
+}

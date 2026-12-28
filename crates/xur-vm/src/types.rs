@@ -237,8 +237,9 @@ impl Interp<'_> {
     }
 
     /// Whether `value` is of the type `ty` as it is. Changes nothing, so a list
-    /// whose type isn't decided yet is no `[T]`, unlike for
-    /// [`has_type`](Self::has_type).
+    /// whose type isn't decided yet is no `[T]`, and a pointer to one struct is
+    /// none to another, unlike for [`has_type`](Self::has_type), after which
+    /// either is made a `ty`.
     #[cfg(feature = "jit")]
     pub(crate) fn has_type_already(&self, value: &Value, ty: &RtType) -> bool {
         self.matches_type::<false>(value, ty)
@@ -250,8 +251,10 @@ impl Interp<'_> {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(p), v) => Self::prim_matches(*p, v),
-            (RtType::Unit, Value::Unit)
-            | (RtType::Ptr(_), Value::Ptr(_) | Value::ForeignPtr(_)) => true,
+            (RtType::Unit, Value::Unit) => true,
+            (RtType::Ptr(want), Value::Ptr(_) | Value::ForeignPtr(_)) => {
+                DECIDE || points_at(value, want)
+            }
             (RtType::List(want), Value::List(list)) => {
                 (DECIDE || **want == RtType::Any || !is_undecided(list))
                     && self.list_has_type(list, want)
@@ -485,6 +488,16 @@ impl Interp<'_> {
             _ => self.has_type(value, ty),
         }
     }
+}
+
+/// Whether the pointer `value` is one to a `pointee`, or that says nothing of
+/// what it points at.
+fn points_at(value: &Value, pointee: &RtType) -> bool {
+    let want = Pointee::of(pointee);
+    want == Pointee::Unknown
+        || value
+            .as_pointer()
+            .is_some_and(|pointer| pointer.pointee == want)
 }
 
 /// Whether the type of `list` isn't decided yet.
