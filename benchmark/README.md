@@ -41,6 +41,7 @@ the **`xur/py` ratio** is the stable signal — watch it, not the raw ms.
 | `enums` | 1M iterations × 3 calls that `match` on an enum, two of them on a newly built value |
 | `localstruct` | a struct in a variable with no written type, in a function called 60k times |
 | `structlist` | a list of structs read by item and by index, in a function called 60k times |
+| `structwrite` | 1M rounds changing a field of a struct in a list |
 
 `loop` is kept modular so the running sum stays within i64, matching Python
 (whose ints are arbitrary-precision) — this measures interpreter speed, not

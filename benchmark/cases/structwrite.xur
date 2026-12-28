@@ -1,0 +1,18 @@
+// Structs in a list, changed where they are: each round reads one field of an
+// item and writes another.
+use std::io;
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn main() {
+    let points = [Point { x: 0, y: 1 }, Point { x: 2, y: 3 }, Point { x: 4, y: 5 }];
+    let i = 0;
+    while i < 1000000 {
+        points[i % 3].x = points[i % 3].y + i;
+        i = i + 1;
+    }
+    io::println("{} {} {}", points[0].x, points[1].x, points[2].x);
+}

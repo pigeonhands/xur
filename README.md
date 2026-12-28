@@ -1126,7 +1126,9 @@ when the type has that method and it isn't generic, and so is one on a
 `match` arm's payload: with `o: Option<Game>`, `Some(game) => game.bonus()`. A tight integer loop and
 recursive `fib` run tens of times faster than interpreted
 ([`benchmark/jit/`](benchmark/jit) has the measurements). Heap values (strings, lists, structs, enums) compile as
-opaque values passed back to the VM. A typed pointer is one too, but a number or
+opaque values passed back to the VM. For a number or bool that is a short call:
+a struct's field read or assigned, a list's item read or assigned, or a `push`
+onto a list that has a type. A typed pointer is one too, but a number or
 bool field read or written through it is a load or store at the field's offset,
 fields of nested structs included (`ball.at.x`). It stays with the VM for a
 `#[endian]` other than the machine's, for a field that is a pointer, `bytes` or
