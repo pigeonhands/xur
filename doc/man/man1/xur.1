@@ -55,6 +55,16 @@ xur \- run and inspect Xur programs
 .B \-\-
 .IR command ...
 .br
+.B xur stub add\-game
+.RB [ \-\-script
+.IR path " | "
+.B \-\-example
+.IR name ]
+.RB [ \-\-in\-game\-folder " | "
+.B \-\-config
+.IR path ]
+.I game
+.br
 .B xur stub examples
 .br
 .B xur stub launch\-options
@@ -466,6 +476,60 @@ names, or else the one
 finds; for a Windows game
 .BR xur_stub.dll ,
 looked for in the same places.
+.RE
+.TP
+.B stub add\-game \fR[\fIoptions\fR] \fIgame\fR
+List
+.I game
+in
+.B xur\-stub.toml
+(see
+.BR xur.stub (7),
+THE CONFIG FILE) and print the launch options to give Steam.
+.I game
+is its folder, or its executable where the folder has several programs.
+.IP
+The entry is named after the executable. For a Windows game its
+.B proxy_dll
+is the first of
+.BR winhttp ", " version ", " winmm " and " dinput8
+that the game loads and no other mod loader has put in its folder; if there is
+none, the line is left for you to fill in. Without
+.BR \-\-script " or " \-\-example ,
+a script to start from is written to
+.IB name /main.xur
+beside the config.
+.IP
+The entry goes at the end of the file, which is made if there is none. What is
+there already is never changed: a game that is listed is an error, and so is a
+config with a mistake in it. 32\-bit games, and Windows games made with Unreal,
+are refused, as
+.B stub launch
+can't put the stub in those.
+.RS
+.TP
+.B \-\-script \fIpath\fR
+Run this
+.B .xur
+file or directory in the game.
+.TP
+.B \-\-example \fIname\fR
+Run one of the examples that come with
+.BR xur .
+.TP
+.B \-\-in\-game\-folder
+Write
+.B xur\-stub.toml
+beside the game's executable, where it comes before the user's own, and the script
+to start from in
+.B xur/
+there. If there is an
+.B xur/
+already, its scripts are used.
+.TP
+.B \-\-config \fIpath\fR
+Add to this config in place of
+.BR ~/.config/xur/xur\-stub.toml .
 .RE
 .TP
 .B stub examples

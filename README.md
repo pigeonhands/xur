@@ -670,12 +670,13 @@ the stub's equivalent of `xur run --jit-events`.
 
 ### Starting a game: `xur stub launch`
 
-List the game in [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stubtoml),
+Add the game to [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stubtoml),
 and give Steam the same launch options for every game (Properties > General >
 Launch options):
 
 ```sh
-xur stub launch -- %command%
+xur stub add-game /path/to/the/game
+xur stub launch -- %command%          # the launch options
 ```
 
 It adds the stub to `LD_PRELOAD`, so Steam's overlay keeps working, and then
@@ -717,8 +718,32 @@ By hand, keep the `"$LD_PRELOAD":` part: without it Steam's overlay is dropped.
 
 ### Which script runs in which game: `xur-stub.toml`
 
-A config lists your games once, so a launcher's options never name a script. Put
-it at `~/.config/xur/xur-stub.toml` (on Windows `%APPDATA%\xur\xur-stub.toml`):
+A config lists your games once, so a launcher's options never name a script. It
+is `~/.config/xur/xur-stub.toml` (on Windows `%APPDATA%\xur\xur-stub.toml`), and
+`xur stub add-game` writes it for you:
+
+```console
+$ xur stub add-game "/games/Risk of Rain 2"
+added game."Risk of Rain 2" to /home/me/.config/xur/xur-stub.toml
+wrote /home/me/.config/xur/Risk of Rain 2/main.xur, a script to start from
+
+launch options for Steam:
+xur stub launch -- %command%
+```
+
+Give it the game's folder, or its executable where a folder has several. It finds
+the executable's name, and for a Windows game a DLL to load the stub through. It
+only adds to the end of the file, and writes no script where there is one. 32-bit
+games and Windows Unreal games are refused, as `launch` can't start those.
+
+| Option | |
+|---|---|
+| `--script PATH` | run this script, and write none |
+| `--example NAME` | run an example that comes with xur, such as `sts2` |
+| `--in-game-folder` | write an `xur-stub.toml` in the game's folder instead, and the script in `xur/` there |
+| `--config PATH` | add to this config in place of the central one |
+
+By hand, a config is:
 
 ```toml
 [game.SlayTheSpire2]              # the executable's file name

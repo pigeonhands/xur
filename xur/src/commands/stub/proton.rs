@@ -212,7 +212,7 @@ fn is_x86_64(path: &Path) -> Result<bool> {
 }
 
 /// Whether the DLL `bytes` is a proxy made for the stub: it imports it.
-fn loads_the_stub(bytes: &[u8]) -> bool {
+pub(super) fn loads_the_stub(bytes: &[u8]) -> bool {
     let imports = PEFile::parse(bytes)
         .ok()
         .and_then(|library| library.read_import_table().ok().flatten());
@@ -226,7 +226,7 @@ fn loads_the_stub(bytes: &[u8]) -> bool {
 }
 
 /// The file in `folder` named `name`, in any case.
-fn file_named(folder: &Path, name: &str) -> Result<Option<PathBuf>> {
+pub(super) fn file_named(folder: &Path, name: &str) -> Result<Option<PathBuf>> {
     let files =
         std::fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))?;
     Ok(files

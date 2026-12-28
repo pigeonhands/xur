@@ -50,11 +50,11 @@ XUR_STUB_PATH=mod.xur LD_PRELOAD=target/release/libxur_stub.so sleep 1
 cos(0) = 0.5, cos(1) = 0.5403023058681398
 ```
 
-For a game, list it in [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stubtoml)
-and make its launch options in Steam:
+For a game, add it to [`xur-stub.toml`](#which-script-runs-in-which-game-xur-stubtoml),
+and give Steam the launch options this prints:
 
 ```sh
-xur stub launch -- %command%
+xur stub add-game /path/to/the/game
 ```
 
 The library is loaded into every program the first one starts. It does nothing in
@@ -73,8 +73,10 @@ tests every kind of hook in a real process.
 
 ## Which script runs in which game: `xur-stub.toml`
 
-A config lists your games once, so a launcher's options never name a script. Put
-it at `~/.config/xur/xur-stub.toml` (on Windows `%APPDATA%\xur\xur-stub.toml`):
+A config lists your games once, so a launcher's options never name a script. It
+is `~/.config/xur/xur-stub.toml` (on Windows `%APPDATA%\xur\xur-stub.toml`).
+`xur stub add-game` adds a game to it, with a script to start from; with
+`--in-game-folder` it writes one in the game's folder instead. By hand:
 
 ```toml
 [game.SlayTheSpire2]              # the executable's file name

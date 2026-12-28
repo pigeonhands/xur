@@ -91,6 +91,34 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum StubCommand {
+    /// Add a game to `xur-stub.toml`, with a script to run in it.
+    ///
+    /// Finds the name of the game's executable, and for a Windows game a DLL to
+    /// load the stub through, and adds an entry to the end of the config, which
+    /// is made if there is none. Without `--script` or `--example` it also writes
+    /// a script to start from. Nothing that is there already is changed. Then
+    /// prints the launch options to give Steam.
+    AddGame {
+        /// The game: its folder or its executable.
+        game: PathBuf,
+        /// Run this `.xur` file or directory in it.
+        #[arg(long, value_name = "PATH")]
+        script: Option<PathBuf>,
+        /// Run an example that comes with xur, such as `sts2`.
+        ///
+        /// `xur stub examples` lists them.
+        #[arg(long, value_name = "NAME", conflicts_with = "script")]
+        example: Option<String>,
+        /// Write a config in the game's own folder, beside its executable.
+        ///
+        /// It comes before the user's own. The script to start from is then
+        /// `xur/main.xur` in that folder.
+        #[arg(long, conflicts_with = "config")]
+        in_game_folder: bool,
+        /// Add to this config in place of `~/.config/xur/xur-stub.toml`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
     /// Start a game with the stub in it.
     ///
     /// For a game launcher's options, such as Steam's:

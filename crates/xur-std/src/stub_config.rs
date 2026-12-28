@@ -188,10 +188,26 @@ fn library_name(written: &str) -> Result<String, String> {
 /// Whether `name` is the file name of `program`. Case and an executable's
 /// extension don't matter, on either side.
 pub fn names(name: &str, program: &Path) -> bool {
-    const EXTENSIONS: &[&str] = &[".exe", ".x86_64", ".x86"];
-    let program = program.file_name().and_then(OsStr::to_str).unwrap_or("");
-    let name = without_extension(name, EXTENSIONS);
-    !name.is_empty() && name.eq_ignore_ascii_case(without_extension(program, EXTENSIONS))
+    let name = without_extension(name, PROGRAM_EXTENSIONS);
+    !name.is_empty() && name.eq_ignore_ascii_case(program_name(program))
+}
+
+/// The endings of an executable's file name that its name in a config can do
+/// without.
+const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".x86_64", ".x86"];
+
+/// The name to list `program`, an executable, by: its file name without an
+/// executable's extension. Empty if it isn't UTF-8.
+///
+/// ```
+/// use std::path::Path;
+/// use xur_std::stub_config::program_name;
+///
+/// assert_eq!(program_name(Path::new("/games/Megabonk.x86_64")), "Megabonk");
+/// ```
+pub fn program_name(program: &Path) -> &str {
+    let file_name = program.file_name().and_then(OsStr::to_str).unwrap_or("");
+    without_extension(file_name, PROGRAM_EXTENSIONS)
 }
 
 /// `file_name` without the first of `extensions` it ends in, in any case.

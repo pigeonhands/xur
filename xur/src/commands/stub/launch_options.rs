@@ -72,7 +72,7 @@ fn entry<'a>(config: &'a StubConfig, name: &str) -> Result<&'a Game> {
 
 /// The line that has `xur` do it. It names this `xur` by its path unless a
 /// launcher finds it as `xur`.
-fn launch_line(config: Option<&Path>) -> Result<String> {
+pub(super) fn launch_line(config: Option<&Path>) -> Result<String> {
     let this = std::env::current_exe()?;
     let on_path = std::env::var_os("PATH").is_some_and(|path| {
         std::env::split_paths(&path)

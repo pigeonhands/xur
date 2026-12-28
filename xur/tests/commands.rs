@@ -379,3 +379,114 @@ fn launch_options_are_one_line_for_a_listed_game() {
     assert!(notes.contains("gone.xur is not there"), "{notes}");
     assert!(!options("other").status.success());
 }
+
+/// A folder with a native game, `Mega.x86_64`, and room for the user's config.
+#[cfg(target_os = "linux")]
+fn with_game(name: &str) -> TempDir {
+    let dir = TempDir::new(name);
+    let mut program = "\x7fELF".to_owned() + &"\0".repeat(60);
+    program.replace_range(18..19, ">"); // 62: x86-64
+    dir.write("game/Mega.x86_64", &program);
+    dir.write("stub.so", "");
+    dir
+}
+
+#[cfg(target_os = "linux")]
+fn add_game(dir: &TempDir, options: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_xur"))
+        .args(["stub", "add-game", "game"])
+        .args(options)
+        .current_dir(&dir.0)
+        .env("XDG_CONFIG_HOME", dir.0.join("config"))
+        .env("HOME", &dir.0)
+        .env_remove("XUR_STUB_LOG")
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn add_game_makes_a_config_and_a_script_that_checks() {
+    let dir = with_game("add-game");
+    let read = |file: &str| std::fs::read_to_string(dir.0.join(file)).unwrap();
+    let output = add_game(&dir, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).ends_with(" stub launch -- %command%\n"));
+    assert_eq!(stdout(&output).lines().count(), 1);
+
+    let config = read("config/xur/xur-stub.toml");
+    let entry = "\n[game.Mega]\nscript = \"Mega/main.xur\"\n\
+                 # false keeps the entry and runs nothing.\nenabled = true\n";
+    assert!(config.ends_with(entry), "{config}");
+    assert!(config.contains("\nlog = true\n"), "{config}");
+    let script = "config/xur/Mega/main.xur";
+    let checked = xur(&dir.0, &["check", "--strict", script], "");
+    assert!(checked.status.success(), "{}", stderr(&checked));
+
+    // What it wrote is what the other commands read.
+    let options = ["stub", "launch-options", "--config"];
+    let path = "config/xur/xur-stub.toml";
+    let listed = xur(&dir.0, &[&options[..], &[path, "mega"]].concat(), "");
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(stderr(&listed), "");
+
+    // Listed now: neither place takes it again, and nothing changes.
+    for again in [&[][..], &["--script", script]] {
+        let output = add_game(&dir, again);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains("lists it already"));
+    }
+    assert_eq!(read("config/xur/xur-stub.toml"), config);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn add_game_leaves_what_is_there_as_it_is() {
+    let dir = with_game("add-game-kept");
+    let read = |file: &str| std::fs::read_to_string(dir.0.join(file)).unwrap();
+    let mine = "# mine\n[game.Other]\nscript = 'o.xur' # keep\n[stub]\nlinux='stub.so'";
+    dir.write("real.toml", mine);
+    std::os::unix::fs::symlink("real.toml", dir.0.join("mine.toml")).unwrap();
+    dir.write("Mega/main.xur", "// my script");
+    let output = add_game(&dir, &["--config", "mine.toml"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("wrote"), "{}", stderr(&output));
+    assert_eq!(read("Mega/main.xur"), "// my script");
+    let config = read("real.toml");
+    let added = config.strip_prefix(mine).unwrap();
+    assert!(added.starts_with("\n\n[game.Mega]\n"), "{added}");
+    assert!(dir.0.join("mine.toml").is_symlink());
+
+    dir.write("broken.toml", "[game.a]\nscrpt = 'x'\n");
+    let output = add_game(&dir, &["--config", "broken.toml"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("unknown field `scrpt`"));
+    assert_eq!(read("broken.toml"), "[game.a]\nscrpt = 'x'\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn add_game_can_write_in_the_games_folder() {
+    let dir = with_game("add-game-folder");
+    dir.write("game/xur-script", "elsewhere.xur");
+    let read = |file: &str| std::fs::read_to_string(dir.0.join(file)).unwrap();
+    let output = add_game(&dir, &["--in-game-folder"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("in place of"),
+        "{}",
+        stderr(&output)
+    );
+    let config = read("game/xur-stub.toml");
+    assert!(config.contains("script = \"xur/main.xur\""), "{config}");
+    // The user's own `log` stays in charge.
+    assert!(!config.contains("log ="), "{config}");
+    assert!(dir.0.join("game/xur/main.xur").is_file());
+    assert!(!dir.0.join("config").exists());
+
+    // An entry elsewhere would not count.
+    let output = add_game(&dir, &[]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("game/xur-stub.toml lists it already"));
+    assert!(!dir.0.join("config").exists());
+}
