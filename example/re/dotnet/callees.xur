@@ -1,0 +1,68 @@
+// What a method calls: method.body().callees().
+//
+//     xur run example/re/dotnet/callees.xur [-- path/to/Assembly.dll Type Method]
+//
+// body.calls() gives the instruction indices of the call sites; callees()
+// resolves each one to its target, in body order, as a DotnetCallee:
+//   .index          the call instruction's index in the body
+//   .call_kind      Static / Instance / Virtual / Ctor (None for calli)
+//   .name           the target's simple name ("" for calli)
+//   .declaring_type the full name of the type that declares it, if resolved
+//   .display_name   "Namespace.Type::Method"
+//   .arg_count      stack arguments it consumes (receiver included)
+//   .is_ctor        whether it is a constructor
+//   .well_known     the qualified name if it is a well-known BCL method
+//
+// With no arguments it reads Enumerable.Count from the installed .NET's
+// System.Linq.dll.
+
+use std::fs;
+use std::io;
+use std::re::dotnet;
+
+// How the call dispatches, as a word (calli has no token, so no kind).
+fn kind_name(kind: Option<dotnet::CallKind>) -> str {
+    match kind {
+        Some(dotnet::CallKind::Static) => "static",
+        Some(dotnet::CallKind::Instance) => "instance",
+        Some(dotnet::CallKind::Virtual) => "virtual",
+        Some(dotnet::CallKind::Ctor) => "ctor",
+        None => "calli",
+    }
+}
+
+// The newest installed .NET's System.Linq.dll, if .NET is installed.
+fn system_linq() -> Option<str> {
+    let shared = dotnet::find_dotnet_root()? + "/shared/Microsoft.NETCore.App";
+    let versions = fs::read_dir(shared).ok()?;
+    let newest = versions[versions.len() - 1];
+    Some(shared + "/" + newest + "/System.Linq.dll")
+}
+
+fn main() -> Result<()> {
+    let args = std::argv();
+    let (path, ty, name) = if args.len() >= 4 {
+        (args[1], args[2], args[3])
+    } else {
+        match system_linq() {
+            Some(path) => (path, "System.Linq.Enumerable", "Count"),
+            None => {
+                io::println("no .NET install found; pass an assembly, a type and a method");
+                return Ok(());
+            }
+        }
+    };
+
+    let method = dotnet::open(path)?.find_method(ty, name)?;
+    let callees = method.body()?.callees();
+    io::println("{}::{} calls {} method(s):", ty, name, callees.len());
+    for c in callees {
+        let known = match c.well_known {
+            Some(w) => "  [well-known: " + w + "]",
+            None => "",
+        };
+        io::println("  IL #{} {}  {} ({} args){}",
+            c.index, kind_name(c.call_kind), c.display_name, c.arg_count.unwrap_or(-1), known);
+    }
+    Ok(())
+}

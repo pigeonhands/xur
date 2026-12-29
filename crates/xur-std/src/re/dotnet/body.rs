@@ -2,8 +2,8 @@
 //! tokens they refer to), editing them (`insert`, `insert_after`, `remove`,
 //! `replace`, then `method.set_body`), rewriting their encodings
 //! (`simplify_macros`, `optimize_macros`), the stack height at each
-//! instruction, finding calls to a well-known method, and metadata tokens for
-//! entries.
+//! instruction, finding calls to a well-known method, listing the methods a
+//! body calls (`callees`), and metadata tokens for entries.
 
 use facet::Facet;
 use hao::dotnet::il::{
@@ -70,6 +70,44 @@ fn slot_use(access: Option<(SlotAccess, u16)>) -> Option<SlotUse> {
         access,
         slot: i64::from(slot),
     })
+}
+
+/// One resolved call site of a body, as `body.callees()` gives it: a call
+/// instruction together with the method it targets. Projected from hao's
+/// `il::Callee`.
+#[derive(Facet, Clone)]
+pub struct DotnetCallee {
+    /// The call instruction's index in the body (what `body.at(i)` takes).
+    pub index: i64,
+    /// How the call dispatches (`Static`/`Instance`/`Virtual`/`Ctor`).
+    pub call_kind: Option<CallKind>,
+    /// The target's simple name (just the method name); empty for `calli`.
+    pub name: String,
+    /// The full name of the type that declares the target, if it resolves.
+    pub declaring_type: Option<String>,
+    /// A qualified name, `Namespace.Type::Method`; empty for `calli`.
+    pub display_name: String,
+    /// Stack arguments the call consumes (receiver included for an instance
+    /// `call`/`callvirt`); `None` if the signature could not be read.
+    pub arg_count: Option<i64>,
+    /// Whether the target is a constructor (`.ctor`).
+    pub is_ctor: bool,
+    /// The qualified name of the well-known BCL method the target is, if any.
+    pub well_known: Option<String>,
+}
+
+/// Projects a hao `il::Callee` into the reflected [`DotnetCallee`].
+fn project_callee(c: hao::dotnet::il::Callee) -> DotnetCallee {
+    DotnetCallee {
+        index: c.index as i64,
+        call_kind: c.call_kind,
+        name: c.name,
+        declaring_type: c.declaring_type,
+        display_name: c.display_name,
+        arg_count: c.arg_count.map(|n| n as i64),
+        is_ctor: c.is_ctor,
+        well_known: c.well_known.map(well_known_name),
+    }
 }
 
 /// One recovered argument of a call site, from `MethodBody.call_arguments`.
@@ -403,6 +441,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // their variants (like `AssemblyLoadResult`, mod.rs).
     dotnet.ty::<Const>();
     dotnet.ty::<CallArg>();
+    dotnet.ty::<DotnetCallee>();
     // How a call dispatches. Registered here, ahead of the shape walk, so
     // it is `dotnet::CallKind`.
     dotnet.ty::<CallKind>();
@@ -521,6 +560,11 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         // Indices of every call site (`call`/`callvirt`/`newobj`/`calli`).
         .method("calls", |b: &DotnetMethodBody| -> Vec<i64> {
             b.0.calls().map(|(i, _)| i as i64).collect()
+        })
+        // Every call site resolved to its target: the body's call graph, in
+        // body order (see `DotnetCallee`).
+        .method("callees", |b: &DotnetMethodBody| -> Vec<DotnetCallee> {
+            b.0.callees().into_iter().map(project_callee).collect()
         })
         // The arguments of the call at `index`, recovered by walking the stack
         // back over straight-line code: one `CallArg` per argument, in call
@@ -850,7 +894,11 @@ fn register_opcode_functions(dotnet: &mut ModuleBuilder<'_>) {
 
 /// `System.Console::WriteLine`: a well-known method's full name.
 pub(super) fn well_known_method_name(m: AnyWellKnownMethod) -> String {
-    let m: WellKnownMethod = m.0;
+    well_known_name(m.0)
+}
+
+/// The qualified name of a well-known BCL method, `Namespace.Type::Method`.
+pub(super) fn well_known_name(m: WellKnownMethod) -> String {
     let (ns, ty) = m.declaring().full_name();
     if ns.is_empty() {
         format!("{ty}::{}", m.method_name())
