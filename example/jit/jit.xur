@@ -1,0 +1,69 @@
+// std::jit — driving the engine's Cranelift JIT from a script.
+//
+//     xur run example/jit/jit.xur
+//
+// `add` and `clamp` are pure scalar kernels: they touch no heap value, call
+// nothing, and every op lowers to a native instruction. That makes each both
+// JIT-compilable and *standalone-emittable* — the JIT can lift it out as a
+// self-contained, position-independent machine-code blob with a C ABI, the
+// kind of payload you would drop into a shellcode slot.
+//
+// `greet` is not: it builds a string (a heap value), so it stays tied to the
+// VM — it is never standalone.
+
+use std::jit;
+use std::io;
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn clamp(value: i64, lo: i64, hi: i64) -> i64 {
+    if value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+
+fn greet(name: str) -> str {
+    "hello, " + name
+}
+
+// `f: _` takes a function of any signature.
+fn report(label: str, f: _) {
+    io::println("--- {} ---", label);
+    io::println("  eligible (standalone): {}", jit::eligible(f));
+    match jit::code(f) {
+        Ok(code) => io::println("  standalone code: {} bytes", code.len()),
+        Err(why) => io::println("  not standalone: {}", why),
+    }
+    match jit::signature(f) {
+        Ok(sig) => io::println("  C ABI: {}", sig),
+        Err(_) => (),
+    }
+    for verdict in jit::explain(f) {
+        let reason = match verdict.reason {
+            Some(why) => why,
+            None => "compilable",
+        };
+        io::println("  verdict {}: {}", verdict.name, reason);
+    }
+}
+
+fn main() {
+    io::println("jit available: {}", jit::available());
+    io::println("");
+
+    report("add", add);
+    report("clamp", clamp);
+    report("greet", greet);
+
+    // The emitted bytes are just data — length is enough to show they exist.
+    match jit::code(add) {
+        Ok(payload) => io::println("\nadd payload is {} bytes of machine code", payload.len()),
+        Err(_) => (),
+    }
+}

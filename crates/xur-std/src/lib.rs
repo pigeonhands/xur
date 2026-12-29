@@ -70,6 +70,7 @@ mod hash;
 #[cfg(feature = "http-api")]
 pub mod http;
 pub mod io;
+pub mod jit;
 #[cfg(feature = "json")]
 pub mod json;
 mod list;
@@ -204,6 +205,7 @@ pub fn register(registry: &Registry) {
     any::register(registry);
     assert::register(registry);
     reflect::register(registry);
+    jit::register(registry);
     #[cfg(feature = "egui-widgets")]
     gui::register(registry);
     #[cfg(feature = "http-api")]

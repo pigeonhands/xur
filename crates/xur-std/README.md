@@ -54,8 +54,10 @@ assert_eq!(vm.run_main().unwrap(), Value::float(6.0));
 ## Features
 
 The language's own modules (`std::io`, `std::fmt`, `std::math`, `std::mem`,
-`std::reflect`, ...) are always there. The rest are features, all on by default
-except the two `re-dotnet-obf-*` ones:
+`std::reflect`, `std::jit`, ...) are always there — though `std::jit` only does
+anything in a VM built with the engine's `jit` feature (otherwise it reports no
+compiler). The rest are features, all on by default except the two
+`re-dotnet-obf-*` ones:
 
 - `os`: files, processes, the environment, sockets, threads, time, logging,
   pointers, raw memory and native libraries, each also a feature of its own

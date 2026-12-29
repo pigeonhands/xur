@@ -432,7 +432,8 @@ modules are lazy: they are only built if a program uses them.
 | `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page`; `view(addr, len)`, a range of memory read and written in place |
 | `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic; `*p` and `p.field` on a typed pointer (`p as *Header`) |
 | `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), variadic functions are prepared with `with_variadic_types`, a `Signature` is a value, a `CallStub` is the generated code a call goes through, `struct_layout`/`Type.layout` give C layouts, `read`/`write` one native value at an address, `find`/`find_symbol`/`loaded_libraries`/`mapped_libraries`/`containing` look things up without loading; `callback::<fn(..)->..>(f)` is a function pointer that runs a script function, for native code that takes one (a `qsort` comparison, an event handler) |
-| `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variant`, `has_field`, `has_method`; `layout::<T>()`, `Layout` |
+| `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variant`, `has_field`, `has_method`; `layout::<T>()`, `Layout`; `func::{name, params, param_names, param_types, return_type, calls}` inspect a function value, `calls` giving its static call graph |
+| `std::jit`     | `available`, `explain` (why a function and its callees would or would not compile), `compile` (force-compile now), `eligible`, `code`, `signature` (emit a pure scalar function as standalone, position-independent machine code) |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
 | `std::cell`    | `new(value)`: a `Cell` shared between closures and threads, with `get` and `set` |
 | `std::decimal` | exact decimal numbers: construction from integers, floats and strings, rounding, arithmetic |
@@ -548,6 +549,7 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/vm_limits.xur`](example/re/dotnet/vm_limits.xur), [`vm_opcode.xur`](example/re/dotnet/vm_opcode.xur), [`vm_pinvoke.xur`](example/re/dotnet/vm_pinvoke.xur), [`vm_providers.xur`](example/re/dotnet/vm_providers.xur), [`vm_purity.xur`](example/re/dotnet/vm_purity.xur), [`vm_report.xur`](example/re/dotnet/vm_report.xur) | the IL evaluator's limits, opcode and P/Invoke handlers, providers, purity rules and run report |
 | [`re/dotnet/cfg.xur`](example/re/dotnet/cfg.xur) | a method body as basic blocks |
 | [`re/dotnet/tokens.xur`](example/re/dotnet/tokens.xur) | following the tokens and offsets a decompiler shows back to members |
+| [`re/dotnet/callees.xur`](example/re/dotnet/callees.xur) | the resolved call targets of a method body |
 | [`re/dotnet/emit.xur`](example/re/dotnet/emit.xur) | emit helpers for well-known methods, constructors and special names |
 | [`re/dotnet/enums.xur`](example/re/dotnet/enums.xur) | the target runtime, special names, call kinds, binding flags and exception constructors as enum values |
 | [`re/dotnet/pdb.xur`](example/re/dotnet/pdb.xur) | writing a portable PDB and reading a method's source mapping back |
@@ -567,7 +569,7 @@ There are complete programs in [`example/`](example):
 | [`reflect/reflect.xur`](example/reflect/reflect.xur) | listing fields, calling methods |
 | [`reflect/endianness.xur`](example/reflect/endianness.xur) | big/little endian byte conversion |
 | [`reflect/parse_bytes.xur`](example/reflect/parse_bytes.xur) | parsing bytes into structs with layouts |
-| [`reflect/func.xur`](example/reflect/func.xur) | function reflection |
+| [`reflect/func.xur`](example/reflect/func.xur) | function reflection, including the static call graph (`func::calls`) |
 | [`reflect/types_as_values.xur`](example/reflect/types_as_values.xur) | types as first-class values |
 | [`mem/sizes.xur`](example/mem/sizes.xur) | struct sizes and alignment |
 | [`mem/to_bytes.xur`](example/mem/to_bytes.xur) | struct to/from bytes |
@@ -615,7 +617,7 @@ There are complete programs in [`example/`](example):
 | [`datetime/now.xur`](example/datetime/now.xur) | current date and time |
 | [`regex/match.xur`](example/regex/match.xur) | regex pattern matching |
 | [`time/bench.xur`](example/time/bench.xur) | benchmarking with `std::time` |
-| [`jit/`](example/jit) | programs the JIT compiles, one feature each; [`jit/disable_jit.xur`](example/jit/disable_jit.xur) shows the switches that turn it off |
+| [`jit/`](example/jit) | programs the JIT compiles, one feature each; [`jit/jit.xur`](example/jit/jit.xur) drives the compiler from a script with `std::jit` (and emits standalone machine code); [`jit/disable_jit.xur`](example/jit/disable_jit.xur) shows the switches that turn it off |
 | [`imports/main.xur`](example/imports/main.xur) | loading script files with `use`: `::`, `self::`, `super::`, `as`, groups and `pub use` re-exports (run as `xur run example imports/main.xur`) |
 | [`module/plugin_load.xur`](example/module/plugin_load.xur) | dynamic imports and module introspection |
 | [`re/demangle.xur`](example/re/demangle.xur) | C++ name demangling (Itanium + MSVC) |
@@ -1257,6 +1259,19 @@ closure that assigns a captured variable keeps the new value, as when
 interpreted. A native method's result has the type it is registered with
 (`data.read_u16_le(0)` is a `u16`, `s.len()` an `i64`), so arithmetic on it and
 a `for i in 0..count` loop over it stay native.
+
+A script can drive the compiler itself through [`std::jit`](#the-standard-library).
+`jit::explain(f)` gives the verdict on a function and the functions it calls
+directly — the same reasons listed above, as values — and `jit::compile(f)`
+forces one to compile now. A *pure scalar kernel* — a function that is all
+numbers, `bool`s and control flow, with no heap value, no call, and no operation
+that would trap back through the VM (a division, a checked cast) — can also be
+lifted out on its own: `jit::code(f)` emits it as a standalone,
+position-independent machine-code blob with a natural C ABI (`jit::signature(f)`
+gives that ABI as text, e.g. `extern "C" fn(i64, i64) -> i64`), and
+`jit::eligible(f)` asks whether it can be. The bytes have no relocations, so
+they run wherever they are copied — a payload with no VM behind it.
+[`example/jit/jit.xur`](example/jit/jit.xur) shows all of it.
 
 ## License
 

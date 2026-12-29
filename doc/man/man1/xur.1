@@ -775,7 +775,10 @@ need crypto crates. The
 .B xur
 binary itself has two more:
 .B jit
-(the Cranelift JIT) and
+(the Cranelift JIT, which also backs the
+.B std::jit
+module for compiling functions and emitting pure ones as standalone machine
+code at runtime) and
 .B profiling
 (set
 .B XUR_PROFILE
