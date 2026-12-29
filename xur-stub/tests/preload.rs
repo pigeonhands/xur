@@ -32,14 +32,13 @@ fn starts_in(program: &str, skipped_programs: Option<&str>) -> bool {
     let executable = folder.path().join(program);
     // Copied by another process: one that another test starts meanwhile would
     // inherit this one's open file, and a file open for writing can't be run.
-    let copied = Command::new("cp")
-        .arg("/bin/sleep")
-        .arg(&executable)
-        .status();
+    // The shell, since it runs under any name: `sleep` may be one binary with
+    // the other coreutils, which goes by its file name to tell which to be.
+    let copied = Command::new("cp").arg("/bin/sh").arg(&executable).status();
     assert!(copied.unwrap().success());
     let mut command = Command::new(&executable);
     command
-        .arg("0")
+        .args(["-c", "exit 0"])
         .env("LD_PRELOAD", stub_library())
         .env(
             xur_stub::SCRIPT_PATH_VARIABLE,
@@ -50,8 +49,9 @@ fn starts_in(program: &str, skipped_programs: Option<&str>) -> bool {
         command.env(xur_stub::SKIPPED_PROGRAMS_VARIABLE, list);
     }
     let output = command.output().unwrap();
-    assert!(output.status.success());
-    String::from_utf8_lossy(&output.stderr).contains("[xur-stub] init")
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{program}: {stderr}");
+    stderr.contains("[xur-stub] init")
 }
 
 #[test]
