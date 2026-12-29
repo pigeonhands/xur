@@ -1751,6 +1751,38 @@ The same graph as a handle that can be changed and laid out as a body again
 The indices of its call instructions
 .RB ( call ", " callvirt ", " newobj ", " calli ).
 .TP
+.B callees() -> list<Callee>
+Every call the body makes, in body order, with the method it calls. A
+.B Callee
+has the fields
+.B index
+(of the call instruction, as
+.B at()
+takes),
+.B call_kind
+(how it dispatches),
+.B name
+and
+.B display_name
+(the method alone, and
+.BR Namespace.Type::Method ;
+both empty for a
+.BR calli ),
+.B declaring_type
+(the full name of the type that declares it),
+.B arg_count
+(the stack arguments it takes, a receiver included),
+.B is_ctor
+and
+.B well_known
+(the name of the base class library method it is, if it is a known one).
+.BR call_kind ,
+.BR declaring_type ,
+.B arg_count
+and
+.B well_known
+are options.
+.TP
 .B call_arguments(index: i64) -> Option<list<CallArg>>
 What the call at
 .I index

@@ -1,0 +1,88 @@
+.TH XUR.STD.JIT 7 "2026-12-29" "xur 0.2.0" "Xur Manual"
+.SH NAME
+xur.std.jit \- drive the engine's JIT compiler from a script
+.SH SYNOPSIS
+.B use std::jit;
+.SH DESCRIPTION
+.B std::jit
+asks the JIT compiler what it makes of a function, has it compile one, and
+takes the machine code of a simple enough function out of the engine.
+.PP
+Each function here takes the function to look at as a value, such as
+.B jit::explain(add)
+for
+.BR "fn add" .
+A value with no body of its own (a closure or a native callback) has nothing to
+compile: it is reported as not compilable or as an error, as below.
+.SH FUNCTIONS
+.TP
+.B available() -> bool
+Whether this engine has a JIT compiler. It is a build feature,
+.BR jit .
+.TP
+.B explain(f: fn) -> list<Verdict>
+Whether the JIT would compile
+.IR f ,
+and why not when it wouldn't. Empty for a value with no body.
+.TP
+.B compile(f: fn) -> bool
+Compiles
+.I f
+now, rather than once it has been called often. Returns whether it has native
+code.
+.TP
+.B eligible(f: fn) -> bool
+Whether
+.B code()
+can give
+.IR f 's
+machine code: whether it only computes with numbers, without using a value on
+the heap or calling anything.
+.TP
+.B code(f: fn) -> Result<bytes, str>
+The machine code of
+.I f
+for this computer's processor, which runs at any address and needs nothing from
+the engine. Returns
+.B Err
+with the reason when
+.I f
+isn't eligible.
+.TP
+.B signature(f: fn) -> Result<str, str>
+The C signature the code from
+.B code()
+is called with, such as
+.BR "extern \(dqC\(dq fn(i64, i64) -> i64" .
+.SS Verdict fields
+.TP
+.B name: str
+The function's path, such as
+.BR math::div .
+.TP
+.B compilable: bool
+Whether the JIT would compile it.
+.TP
+.B reason: Option<str>
+Why it wouldn't;
+.B None
+when it would.
+.SH EXAMPLES
+.nf
+use std::io;
+use std::jit;
+
+fn add(a: i64, b: i64) -> i64 { a + b }
+
+fn main() {
+    match jit::code(add) {
+        Ok(code) => io::println("{} bytes", code.len()),
+        Err(why) => io::println("no code: {}", why),
+    }
+}
+.fi
+.SH SEE ALSO
+.BR xur.std (7),
+.BR xur.std.native (7),
+.BR xur.std.reflect (7),
+.BR xur.std.re.asm.x86 (7)
