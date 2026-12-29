@@ -105,4 +105,38 @@ pub struct FnInfo {
     pub param_names: Vec<Option<String>>,
     pub param_types: Vec<Option<RtType>>,
     pub return_type: Option<RtType>,
+    /// The definition this value resolves to, when it has one (a named
+    /// function or a constructor); `None` for a closure or a native callback.
+    /// It is the handle [`Context::fn_callees`](crate::Context::fn_callees)
+    /// takes to read the function's static call graph.
+    pub def: Option<DefId>,
+}
+
+/// How one call site inside a function dispatches, as
+/// [`Context::fn_callees`](crate::Context::fn_callees) reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnCallKind {
+    /// A direct call to a statically-known function (`f(x)`), named by `def`.
+    Direct,
+    /// A method call dispatched on a receiver at runtime (`x.m()`), or through
+    /// a type parameter; named only by `method`.
+    Method,
+    /// A call through a function value not known statically (`g()` where `g`
+    /// is a variable or an expression). The target has no name here.
+    Dynamic,
+}
+
+/// One call site inside a function body, from
+/// [`Context::fn_callees`](crate::Context::fn_callees): the static call graph,
+/// in body order.
+#[derive(Debug, Clone)]
+pub struct FnCall {
+    /// The target's name: a function path for [`Direct`](FnCallKind::Direct), a
+    /// method name for [`Method`](FnCallKind::Method), empty for
+    /// [`Dynamic`](FnCallKind::Dynamic).
+    pub name: String,
+    /// The definition called, for a [`Direct`](FnCallKind::Direct) call; `None`
+    /// otherwise.
+    pub def: Option<DefId>,
+    pub kind: FnCallKind,
 }

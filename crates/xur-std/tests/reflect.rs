@@ -5,6 +5,42 @@ mod common;
 use common::{error, output};
 
 #[test]
+fn func_calls_reports_a_functions_static_call_graph() {
+    let message = output(
+        r#"
+use std::io;
+use std::reflect::func;
+fn a() -> i64 { b() + c() }
+fn b() -> i64 { 1 }
+fn c() -> i64 { 2 }
+fn via(f: fn() -> i64, text: str) -> i64 { let _ = text.len(); f() }
+fn main() {
+    for call in func::calls(a) {
+        let kind = match call.kind {
+            func::CallKind::Direct => "direct",
+            func::CallKind::Method => "method",
+            func::CallKind::Dynamic => "dynamic",
+        };
+        io::println("a: {} {}", kind, call.name);
+    }
+    for call in func::calls(via) {
+        let kind = match call.kind {
+            func::CallKind::Direct => "direct",
+            func::CallKind::Method => "method",
+            func::CallKind::Dynamic => "dynamic",
+        };
+        io::println("via: {} {}", kind, call.name);
+    }
+}
+"#,
+    );
+    assert!(message.contains("a: direct b"), "{message}");
+    assert!(message.contains("a: direct c"), "{message}");
+    assert!(message.contains("via: method len"), "{message}");
+    assert!(message.contains("via: dynamic "), "{message}");
+}
+
+#[test]
 fn reading_at_the_largest_offset_is_an_error() {
     let message = output(
         r#"

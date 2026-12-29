@@ -146,7 +146,7 @@ pub use marshal::{
     XurPtr, XurStr, desc,
 };
 pub use memory::{Memory, Place};
-pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
+pub use reflect::{AdtInfo, FieldInfo, FnCall, FnCallKind, FnInfo, TypeRef};
 pub use registry::{
     BuiltinBuilder, Context, ElemHint, ModuleBuilder, NativeFn, RawParam, RawSig, RecordCtor,
     Registry, ReturnHint, Signature, TypeBuilder, XurType,

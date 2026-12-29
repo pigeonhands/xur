@@ -1,7 +1,44 @@
-//! `std::reflect::func`: inspecting function signatures at runtime.
+//! `std::reflect::func`: inspecting function signatures and call graphs at
+//! runtime.
 
+use facet::Facet;
+use xur_runtime::convert::into_value;
 use xur_runtime::registry::{RawSig, XurType};
-use xur_runtime::{RunResult, RuntimeError, TypeDesc, Value};
+use xur_runtime::{FnCall, FnCallKind, RunResult, RuntimeError, TypeDesc, Value};
+
+/// One call site inside a function, as `reflect::func::calls` gives it.
+/// Projected from the runtime's [`FnCall`](xur_runtime::FnCall).
+#[derive(Facet, Clone)]
+pub struct Call {
+    /// The target's name: a function path for a `Direct` call, a method name
+    /// for a `Method` call, empty for a `Dynamic` one.
+    pub name: String,
+    /// How the call dispatches.
+    pub kind: CallKind,
+}
+
+/// How a call site inside a function dispatches (see [`Call`]).
+#[derive(Facet, Clone)]
+#[repr(u8)]
+pub enum CallKind {
+    /// A direct call to a statically-known function (`f(x)`).
+    Direct,
+    /// A method call on a receiver (`x.m()`) or through a type parameter.
+    Method,
+    /// A call through a function value not known statically; no name.
+    Dynamic,
+}
+
+fn project_call(c: FnCall) -> Call {
+    Call {
+        name: c.name,
+        kind: match c.kind {
+            FnCallKind::Direct => CallKind::Direct,
+            FnCallKind::Method => CallKind::Method,
+            FnCallKind::Dynamic => CallKind::Dynamic,
+        },
+    }
+}
 
 pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut func = module.submodule("func");
@@ -102,7 +139,31 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 None => Ok(Value::adt(lang.none, Vec::new())),
             }
         },
+    )
+    .raw_function_sig(
+        "calls",
+        RawSig::new()
+            .param("f", TypeDesc::callback(TypeDesc::Unknown))
+            .returns(TypeDesc::list(TypeDesc::of::<Call>()))
+            .lsp(XurType::list_named("Call")),
+        |cx, args| {
+            let [value] = args else {
+                return arity("calls", "f");
+            };
+            let info = cx
+                .fn_info(value)
+                .ok_or_else(|| RuntimeError::new("`reflect::func::calls` expects a function"))?;
+            // A closure or native callback has no def, hence no bytecode to
+            // walk: it calls nothing we can name.
+            let calls: Vec<Call> = match info.def {
+                Some(def) => cx.fn_callees(def).into_iter().map(project_call).collect(),
+                None => Vec::new(),
+            };
+            into_value(cx, calls)
+        },
     );
+    func.ty::<CallKind>();
+    func.ty::<Call>();
 }
 
 fn arity(name: &str, params: &str) -> RunResult<Value> {

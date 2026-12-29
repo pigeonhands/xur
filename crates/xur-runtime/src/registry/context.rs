@@ -79,6 +79,14 @@ pub trait Context: ConvertCx {
     /// Reflection data for a function, closure, or constructor value.
     fn fn_info(&self, value: &Value) -> Option<crate::FnInfo>;
 
+    /// The functions `def` calls, read from its lowered bytecode: its static
+    /// call graph, in body order (see [`FnCall`](crate::FnCall)). `def` is a
+    /// handle from [`FnInfo::def`](crate::FnInfo::def). The default is empty,
+    /// for an engine that keeps no bytecode.
+    fn fn_callees(&self, _def: DefId) -> Vec<crate::FnCall> {
+        Vec::new()
+    }
+
     /// An opaque handle for calling xur closures from outside the normal
     /// execution path, such as from native hook callbacks. Returns `None`
     /// if the engine doesn't support it.

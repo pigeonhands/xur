@@ -3,14 +3,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use xur_bytecode::Function;
+use xur_bytecode::{Function, InstKind};
 use xur_resolve::{DefId, LangItems};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::layout::Layout;
 use xur_runtime::marshal::describe_error;
 use xur_runtime::{
-    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, RuntimeErrorKind, ScriptThread,
-    ThreadValue, TypeRef, UnjoinedErrorReport, Value, lock,
+    AdtInfo, Context, FnCall, FnCallKind, FnInfo, Registry, RunResult, RuntimeError,
+    RuntimeErrorKind, ScriptThread, ThreadValue, TypeRef, UnjoinedErrorReport, Value, lock,
 };
 use xur_span::{Span, Symbol};
 
@@ -226,6 +226,7 @@ impl Context for Interp<'_> {
                         .collect(),
                     param_types: function.param_types.clone(),
                     return_type: function.ret_type.clone(),
+                    def: Some(*def),
                 })
             }
             Value::Closure(closure) => {
@@ -240,6 +241,8 @@ impl Context for Interp<'_> {
                         .collect(),
                     param_types: function.param_types.clone(),
                     return_type: function.ret_type.clone(),
+                    // A closure has no `DefId`; its body is anonymous.
+                    def: None,
                 })
             }
             Value::NativeFn(id) => {
@@ -251,6 +254,8 @@ impl Context for Interp<'_> {
                     param_names: Vec::new(),
                     param_types: Vec::new(),
                     return_type: None,
+                    // A native function has no xur bytecode to walk.
+                    def: None,
                 })
             }
             Value::Ctor(def) => {
@@ -265,9 +270,45 @@ impl Context for Interp<'_> {
                         .collect(),
                     param_types: Vec::new(),
                     return_type: None,
+                    def: Some(*def),
                 })
             }
             _ => None,
         }
+    }
+
+    fn fn_callees(&self, def: DefId) -> Vec<FnCall> {
+        // No body to walk (a constructor, a definition without code) means no
+        // call graph; report nothing rather than erroring.
+        let Ok(function) = self.shared.code(def) else {
+            return Vec::new();
+        };
+        let program = self.shared.program();
+        let resolutions = program.resolutions();
+        function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.insts)
+            .filter_map(|inst| match &inst.kind {
+                InstKind::CallStatic { def, .. } => Some(FnCall {
+                    name: resolutions.def_path(*def),
+                    def: Some(*def),
+                    kind: FnCallKind::Direct,
+                }),
+                InstKind::MethodCall { method, .. } | InstKind::TyParamCall { method, .. } => {
+                    Some(FnCall {
+                        name: method.to_string(),
+                        def: None,
+                        kind: FnCallKind::Method,
+                    })
+                }
+                InstKind::Call { .. } => Some(FnCall {
+                    name: String::new(),
+                    def: None,
+                    kind: FnCallKind::Dynamic,
+                }),
+                _ => None,
+            })
+            .collect()
     }
 }

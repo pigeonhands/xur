@@ -13,6 +13,26 @@ fn greet(name: str) -> str { "hello, " + name }
 
 fn nothing() {}
 
+// A small call graph: area() calls two functions directly; mixed() makes a
+// method call and a call through a function value.
+fn circle_area(r: f64) -> f64 { 3.14159 * r * r }
+fn square_area(side: f64) -> f64 { side * side }
+fn total_area(r: f64) -> f64 { circle_area(r) + square_area(r) }
+
+fn apply_to_len(text: str, f: fn(i64) -> i64) -> i64 {
+    let n = text.len();   // a method call, dispatched on the receiver
+    f(n)                  // a dynamic call, through a function value
+}
+
+// How a call dispatches, as a word.
+fn kind_word(kind: func::CallKind) -> str {
+    match kind {
+        func::CallKind::Direct => "direct",
+        func::CallKind::Method => "method",
+        func::CallKind::Dynamic => "dynamic",
+    }
+}
+
 fn show(f: _) {
     io::println("  name:        {}", func::name(f));
     io::println("  params:      {}", func::params(f));
@@ -42,6 +62,18 @@ fn main() -> Result<()> {
     io::println("  add's first param is u32: {}", types[0] == u32);
     io::println("  add takes {} params", func::params(add));
     io::println("  nothing takes {} params", func::params(nothing));
+
+    // func::calls reads a function's static call graph from its bytecode.
+    io::println("\n--- total_area calls ---");
+    for c in func::calls(total_area) {
+        io::println("  {} {}", kind_word(c.kind), c.name);
+    }
+
+    io::println("\n--- apply_to_len calls ---");
+    for c in func::calls(apply_to_len) {
+        let name = if c.name == "" { "<value>" } else { c.name };
+        io::println("  {} {}", kind_word(c.kind), name);
+    }
 
     Ok(())
 }
