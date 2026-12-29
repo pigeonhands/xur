@@ -237,6 +237,21 @@ fn translate(
             let v = scalar_binary(b, vars, analysis, *op, *lhs, *rhs)?;
             b.def_var(vars[dst.0 as usize], v);
         }
+        // A type assertion the compiler inserts on parameters. On a native
+        // scalar it is a pure no-op (the main JIT emits nothing for it too),
+        // since inference has already proved the register's type. A coercing
+        // one is a cast, which is outside the kernel; a heap one can't occur
+        // here, as heap parameters are already rejected.
+        InstKind::CheckType { value, coerce, .. } => {
+            if analysis.types[value.0 as usize].is_heap() {
+                return Err(StandaloneError::NotStandalone("a heap type check"));
+            }
+            if *coerce {
+                return Err(StandaloneError::NotStandalone(
+                    "a coercing type check (a cast)",
+                ));
+            }
+        }
         // Everything else — calls, casts, heap/memory ops, iterators — would
         // reach outside the blob or trap-check through the VM.
         _ => {
@@ -439,6 +454,18 @@ mod tests {
         let span = xur_span::Span::default();
         let i64_type = RtType::Prim(PrimTy::Int(IntKind::I64));
         let mut insts = Vec::new();
+        // The parameter type assertions the compiler front-end inserts; on a
+        // native scalar they are no-ops, as in the real lowered body.
+        insts.push(InstKind::CheckType {
+            value: Reg(0),
+            ty: i64_type.clone(),
+            coerce: false,
+        });
+        insts.push(InstKind::CheckType {
+            value: Reg(1),
+            ty: i64_type.clone(),
+            coerce: false,
+        });
         if with_call {
             insts.push(InstKind::CallStatic {
                 dst: Reg(2),

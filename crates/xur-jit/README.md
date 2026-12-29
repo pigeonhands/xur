@@ -15,6 +15,12 @@ asks it for each operation on them. A function that uses something the JIT
 doesn't compile is left to the interpreter as a whole, with a `Reject` that says
 why.
 
+A *pure scalar kernel* — all numbers, `bool`s and control flow, with no heap
+value, no call and no op that traps through the VM — can also be lifted out on
+its own: `Jit::emit_standalone` compiles it to a standalone,
+position-independent machine-code blob with a natural C ABI (`extern "C"
+fn(args) -> ret`), callable without the VM.
+
 ## Usage
 
 To run programs, use it through `xur-vm`, whose `jit` feature decides which
@@ -89,7 +95,8 @@ let reason = verdicts[0].1.as_ref().unwrap_err();
 assert_eq!(reason.to_string(), "an `as` cast from f64");
 ```
 
-`Jit::compile_group` and `Jit::compile_closure` compile, `JitOptions` sets the
+`Jit::compile_group` and `Jit::compile_closure` compile, `Jit::emit_standalone`
+emits a pure scalar function as a standalone code blob, `JitOptions` sets the
 optimisation level and the size of a group, and `Jit::set_ir_sink` hands out the
 generated IR. The
 [project README](https://github.com/pigeonhands/xur#jit-experimental) describes
