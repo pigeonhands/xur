@@ -36,6 +36,10 @@
 //! with as one more argument, and stores those captures back into it on
 //! every exit (an error included), for the caller to write back.
 //!
+//! [`Jit::emit_standalone`] takes a different path: it compiles a pure scalar
+//! kernel to a self-contained, position-independent code blob with a natural C
+//! ABI, callable without the VM (see [`StandaloneCode`]).
+//!
 //! [`JitOptions`] sets the optimisation level and the size of a group.
 //! [`Jit::explain`] gives the verdict on a function and those it calls
 //! without compiling anything, and [`Jit::set_ir_sink`] hands out the IR of
@@ -133,6 +137,7 @@ mod options;
 mod param_checks;
 mod prune;
 mod reject;
+mod standalone;
 mod static_types;
 mod untyped_ints;
 
@@ -150,6 +155,7 @@ pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
 pub use memory::MemoryUse;
 pub use options::{InterpLayout, JitOptions, OptLevel};
 pub use reject::Reject;
+pub use standalone::{StandaloneCode, StandaloneError};
 use strum::IntoEnumIterator;
 
 /// Compiles the examples of the README as tests.
