@@ -87,6 +87,35 @@ pub trait Context: ConvertCx {
         Vec::new()
     }
 
+    /// Whether this engine has a working JIT compiler scripts can drive (see
+    /// [`std::jit`](../jit)). The default is `false`, for an engine with none.
+    fn jit_available(&self) -> bool {
+        false
+    }
+
+    /// The JIT's verdict on `def` and the functions it reaches by direct call,
+    /// `def` first: whether each would compile to native code and, if not, why
+    /// (see [`JitVerdict`](crate::JitVerdict)). `def` is a handle from
+    /// [`FnInfo::def`](crate::FnInfo::def). The default is empty.
+    fn jit_explain(&self, _def: DefId) -> Vec<crate::JitVerdict> {
+        Vec::new()
+    }
+
+    /// Force-compiles `def` to native code now, returning whether it then has
+    /// native code (rather than staying interpreted). `def` is a handle from
+    /// [`FnInfo::def`](crate::FnInfo::def). The default is `false`.
+    fn jit_compile(&self, _def: DefId) -> bool {
+        false
+    }
+
+    /// Emits `def` as a standalone, position-independent code blob with a
+    /// natural C ABI (see [`StandaloneCode`](crate::StandaloneCode)), or `Err`
+    /// with why it isn't a pure scalar kernel. `def` is a handle from
+    /// [`FnInfo::def`](crate::FnInfo::def). The default reports no JIT.
+    fn jit_emit_standalone(&self, _def: DefId) -> Result<crate::StandaloneCode, String> {
+        Err("this engine has no JIT".to_owned())
+    }
+
     /// An opaque handle for calling xur closures from outside the normal
     /// execution path, such as from native hook callbacks. Returns `None`
     /// if the engine doesn't support it.

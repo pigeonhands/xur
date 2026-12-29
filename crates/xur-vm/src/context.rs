@@ -9,8 +9,9 @@ use xur_runtime::convert::ConvertCx;
 use xur_runtime::layout::Layout;
 use xur_runtime::marshal::describe_error;
 use xur_runtime::{
-    AdtInfo, Context, FnCall, FnCallKind, FnInfo, Registry, RunResult, RuntimeError,
-    RuntimeErrorKind, ScriptThread, ThreadValue, TypeRef, UnjoinedErrorReport, Value, lock,
+    AdtInfo, Context, FnCall, FnCallKind, FnInfo, JitVerdict, Registry, RunResult, RuntimeError,
+    RuntimeErrorKind, ScriptThread, StandaloneCode, ThreadValue, TypeRef, UnjoinedErrorReport,
+    Value, lock,
 };
 use xur_span::{Span, Symbol};
 
@@ -310,5 +311,87 @@ impl Context for Interp<'_> {
                 _ => None,
             })
             .collect()
+    }
+
+    fn jit_available(&self) -> bool {
+        #[cfg(feature = "jit")]
+        {
+            self.shared.jit_switches.never().is_none() && self.shared.jit.with(|_| ()).is_ok()
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            false
+        }
+    }
+
+    fn jit_explain(&self, def: DefId) -> Vec<JitVerdict> {
+        #[cfg(feature = "jit")]
+        {
+            // The JIT reports `def` and the functions it reaches by direct
+            // call; the source lets it fetch their bodies as it discovers them.
+            let source = crate::JitFns(self.shared);
+            let Ok(verdicts) = self
+                .shared
+                .jit
+                .with(|jit| jit.explain(def.as_u32(), &source))
+            else {
+                return Vec::new();
+            };
+            let program = self.shared.program();
+            let resolutions = program.resolutions();
+            verdicts
+                .into_iter()
+                .map(|(called, verdict)| {
+                    let called = DefId::from_u32(called);
+                    JitVerdict {
+                        def: called,
+                        name: resolutions.def_path(called),
+                        compilable: verdict.is_ok(),
+                        reason: verdict.err().map(|reject| reject.to_string()),
+                    }
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            let _ = def;
+            Vec::new()
+        }
+    }
+
+    fn jit_compile(&self, def: DefId) -> bool {
+        #[cfg(feature = "jit")]
+        {
+            !self.shared.jit_switches.is_off() && self.shared.jit_compiled(def).is_some()
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            let _ = def;
+            false
+        }
+    }
+
+    fn jit_emit_standalone(&self, def: DefId) -> Result<StandaloneCode, String> {
+        #[cfg(feature = "jit")]
+        {
+            let function = self.shared.code(def).map_err(|error| error.to_string())?;
+            let source = crate::JitFns(self.shared);
+            match self
+                .shared
+                .jit
+                .with(|jit| jit.emit_standalone(&function, &source))?
+            {
+                Ok(code) => Ok(StandaloneCode {
+                    bytes: code.bytes,
+                    signature: code.signature,
+                }),
+                Err(reject) => Err(reject.to_string()),
+            }
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            let _ = def;
+            Err("this build of the VM has no JIT (the `jit` feature is off)".to_owned())
+        }
     }
 }

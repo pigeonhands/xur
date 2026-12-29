@@ -128,6 +128,7 @@ pub mod convert;
 pub mod doc;
 pub(crate) mod erased;
 mod error;
+pub mod jit;
 pub mod layout;
 pub mod marshal;
 pub mod memory;
@@ -140,6 +141,7 @@ mod value;
 pub use attrs::{DisableAutoJit, DisableJit, DynamicTyping, JitLevel};
 pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError, RuntimeErrorKind};
+pub use jit::{JitVerdict, StandaloneCode};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, Nested, OneOf, OneOfVariants, Opt,
     OptionalArg, Raise, RaiseExt, Res, Rest, TypeDesc, XurBytes, XurCallback, XurFn, XurList,
