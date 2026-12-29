@@ -651,6 +651,14 @@ walked, and is back in the handle when
 .B load_dependencies
 returns.
 .TP
+.B release_dependencies() -> ()
+Unlinks the assembly references and drops the modules
+.B load_dependencies()
+loaded for them. A second
+.B load_dependencies()
+asks only for the references still unresolved; after this one it asks for all of
+them again.
+.TP
 .B find_method(ty: TypeName, name: str) -> Option<MethodEntry>
 The first method named
 .I name
@@ -2888,6 +2896,21 @@ Pop into local variable
 Push the address of local variable
 .IR i ,
 for example to call a method on a struct held in it.
+.TP
+.B load_indirect(pointee: TypeSigDef) -> ()
+Pop an address and push the value of type
+.I pointee
+it points to:
+.B ldind.*
+for a primitive, pointer or reference,
+.B ldobj
+for a struct.
+.TP
+.B store_indirect(pointee: TypeSigDef) -> ()
+Pop a value and the address under it, and store the value there, with
+.B stind.*
+or
+.BR stobj .
 .TP
 .B call(token: MemberToken) -> ()
 Call the method

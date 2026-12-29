@@ -228,6 +228,26 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 })
             }))
         })
+        // Through an address on the stack: `ldind.*`/`stind.*` for a primitive,
+        // pointer or reference, `ldobj`/`stobj` for a struct.
+        .named_method(
+            "load_indirect",
+            &["pointee"],
+            |e: &DotnetEmitter, pointee: DotnetTypeSig| {
+                emit(e, |emitter| {
+                    emitter.load_indirect(&pointee.0);
+                })
+            },
+        )
+        .named_method(
+            "store_indirect",
+            &["pointee"],
+            |e: &DotnetEmitter, pointee: DotnetTypeSig| {
+                emit(e, |emitter| {
+                    emitter.store_indirect(&pointee.0);
+                })
+            },
+        )
         .method("ret", |e: &DotnetEmitter| {
             emit(e, |emitter| {
                 emitter.ret();

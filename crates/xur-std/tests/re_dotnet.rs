@@ -52,6 +52,74 @@ fn main() -> Result<()> {
 }
 
 #[test]
+fn released_dependencies_are_asked_for_again() {
+    let printed = common::run_within(
+        30,
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::AssemblyLoadResult;
+fn load(app: dotnet::Module, library: bytes) -> Result<()> {
+    app.load_dependencies(|name| {
+        if name == "DepAsm" {
+            io::println("asked");
+            AssemblyLoadResult::Loaded(dotnet::parse(library).unwrap())
+        } else {
+            AssemblyLoadResult::Ignore
+        }
+    })?;
+    io::println("loaded");
+    Ok(())
+}
+fn main() -> Result<()> {
+    let library = dotnet::new("DepAsm", dotnet::ModuleKind::Dll).write()?;
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
+    app.add_assembly_ref("DepAsm");
+    load(app, library)?;
+    // Already linked, so the resolver isn't asked.
+    load(app, library)?;
+    app.release_dependencies();
+    load(app, library)
+}"#,
+    )
+    .unwrap();
+    assert_eq!(printed, "asked\nloaded\nloaded\nasked\nloaded\n");
+}
+
+#[test]
+fn an_emitter_picks_the_indirect_instruction_for_the_pointee() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::sig;
+fn main() -> Result<()> {
+    let e = dotnet::il::emitter();
+    for ty in [sig::int32(), sig::float32(), sig::string()] {
+        e.ldarg(0);
+        e.ldarg(1);
+        e.load_indirect(ty);
+        e.store_indirect(ty);
+    }
+    e.ret();
+    for i in e.finish().list() { io::println("{}", i.opcode); }
+    Ok(())
+}"#,
+    );
+    let indirect: Vec<&str> = printed.lines().filter(|op| op.contains("ind")).collect();
+    assert_eq!(
+        indirect,
+        [
+            "ldind.i4",
+            "stind.i4",
+            "ldind.r4",
+            "stind.r4",
+            "ldind.ref",
+            "stind.ref"
+        ],
+        "{printed}"
+    );
+}
+
+#[test]
 fn an_emitter_branches_to_labels_marked_before_and_after() {
     let printed = common::output(
         r#"use std::io;

@@ -88,6 +88,22 @@ fn main() -> Result<()> {
 
     analyse(loaded.find_method("Hello.Program", "Main")?.body()?)?;
 
+    // void AddOne(ref int32 n): a load and a store through the address. The
+    // emitter picks the instruction for the type pointed to.
+    io::println("\n=== through an address ===");
+    let add_one = {
+        let e = dotnet::il::emitter();
+        e.ldarg(0);                       // where the result goes
+        e.ldarg(0);
+        e.load_indirect(sig::int32());    // ldind.i4
+        e.ldc_i4(1);
+        e.op(dotnet::OpCode::Add);
+        e.store_indirect(sig::int32());   // stind.i4
+        e.ret();
+        e.finish()
+    };
+    io::println("{}", add_one.disassemble());
+
     // Generic imports: turning open generics into the concrete TypeSpec/MethodSpec
     // operands real IL calls through. The open form (import_well_known_method)
     // carries `!0`/`!!0` and recognizes a call but isn't directly callable.

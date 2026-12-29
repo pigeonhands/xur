@@ -40,5 +40,10 @@ fn main() -> Result<()> {
     })?;
 
     io::println("dependencies resolved");
+
+    // Lets go of the loaded modules, so another `load_dependencies` (with other
+    // search paths, say) asks for every reference again, not just the unresolved.
+    app.release_dependencies();
+    io::println("dependencies released");
     Ok(())
 }

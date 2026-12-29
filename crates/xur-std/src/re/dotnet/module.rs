@@ -173,6 +173,11 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["self", "resolve"],
             resolve::load_dependencies,
         )
+        // Unlinks the references and drops the modules loaded for them, so the
+        // next `load_dependencies` starts over.
+        .method("release_dependencies", |m: &DotnetModule| {
+            lock(&m.0).release_dependencies();
+        })
         // The core library the module references, as `dotnet::new` takes
         // it; `none` when it references none of the three.
         .method(
