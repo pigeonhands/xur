@@ -49,6 +49,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -205,7 +206,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1449,7 +1450,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1972,9 +1973,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.26"
+version = "0.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cef39742db761c36dbe1a96bed0ffe3ef2b30225c22b2fbaa8ad17978a6d1adf"
+checksum = "f2a0d90e5f014400ad9eeb9f9891f001eb8bd36230f1c3e8136a84fd06239dec"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -1991,9 +1992,9 @@ dependencies = [
 
 [[package]]
 name = "hao-deob"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ee50171578b894a51cb4774f80fdcec2a15ccd44a839b81fc0b75a6599dffb6"
+checksum = "d30ffde8d48030dd02b951c6c80769a5a5434aec6252701b62617913fe2bc949"
 dependencies = [
  "facet",
  "flate2",
@@ -2004,9 +2005,9 @@ dependencies = [
 
 [[package]]
 name = "hao-godot"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "514c4b6e2e4b7d9e05aeea1d40bd57d60915439e23b295a4cdf70ad2c3b50735"
+checksum = "e843634598cd8ba0f7a939d9b99a159ea2900338efaed934958332c46ee34c85"
 dependencies = [
  "facet",
  "hao",
@@ -2019,9 +2020,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.21"
+version = "0.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "132c14cccbe5801611b4cae21e63704221e204548b8769f526f4ae0ccc97fd57"
+checksum = "20f872a1f976684d430933e2e2a80a35fceca0251974a7b936742c4c225cc11b"
 dependencies = [
  "facet",
  "hao",
@@ -2031,9 +2032,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp-runtime"
-version = "0.0.11"
+version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "298baa82ee1762cb5ee97ec7fd13c3609254ec2ae164dd41db475fc82a7a5898"
+checksum = "65bbf272c75a1e65c29c8a67f69747baa520dd29568e21d93192e4fd6dfe856b"
 dependencies = [
  "facet",
  "hooking",
@@ -2044,9 +2045,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp-unity"
-version = "0.0.12"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31f73201b6860613b7f4e1fb1cb88a79cb1447cf36364d42d3a596326c007e61"
+checksum = "bb0b2ae329cf6cc491380dee7588d0002cf56c239849ddfda96c1f63016446eb"
 dependencies = [
  "egui",
  "facet",
@@ -2057,9 +2058,9 @@ dependencies = [
 
 [[package]]
 name = "hao-macros"
-version = "0.0.4"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6a3951b6441914374f2013e0d6ebbf86d3a8159eff4bc028940cf3e3be8ef0"
+checksum = "fc533692fbc7e9067aa82547c0997cd9d9dad2828ef5f80623fc0ef2f8a30dc0"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -2069,9 +2070,9 @@ dependencies = [
 
 [[package]]
 name = "hao-mono-unity"
-version = "0.0.3"
+version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9c7fff89d9dce8f75206fc7216861865d8577e9d91ffab33199970ada2c42f9"
+checksum = "77d4fd04795235f9e8e03da9c5d3c559e2022f8894cdc1cd13b10a508e76ee3f"
 dependencies = [
  "hao",
  "hao-runtime",
@@ -2079,9 +2080,9 @@ dependencies = [
 
 [[package]]
 name = "hao-obf"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7201804f9249a352c3de14def15d6da304fa0a94d687fd9a7d19e321eb37c20"
+checksum = "6b0e2180ea634702227ecd29d7d24abc12b1912b9a87a3b3e394786a1e59db3f"
 dependencies = [
  "facet",
  "hao",
@@ -2092,9 +2093,9 @@ dependencies = [
 
 [[package]]
 name = "hao-runtime"
-version = "0.0.23"
+version = "0.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1ce33a40652e787e004c2538a8a9ba356ca0b63d58873a63f901d0bb6daf23a"
+checksum = "d8e28191c6b0d45bbbbd178b4168c4103dc7bb8dfa5951bf949645f68f710b99"
 dependencies = [
  "facet",
  "hao",
@@ -2109,9 +2110,9 @@ dependencies = [
 
 [[package]]
 name = "hao-vm"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef01f96f9341b04a64e5a5630eff214e902c0e494d0dd79ba9da7f28ec5e61d3"
+checksum = "4016240c18653eada6c4f924ccd0c470d1f85dc324329f87cebcd740b4968c3a"
 dependencies = [
  "facet",
  "flate2",
@@ -2199,9 +2200,9 @@ dependencies = [
 
 [[package]]
 name = "hooking"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fdef7bb09f61bed6ca78444077671638fea45d427b30e33a296e0aae9fa7bb5"
+checksum = "4963d526fca206d1088bda8887e87b09d526e68782ff993aceef6f859f0a7efb"
 dependencies = [
  "libc",
  "native",
@@ -2460,7 +2461,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2950,7 +2951,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3896,9 +3897,9 @@ dependencies = [
 
 [[package]]
 name = "runga"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10be5d6f7688656bc95e70a56f012caa95fa55c06663850638b2cb4b97578720"
+checksum = "efd4cb0a660ca58f357967f72c37884143f7a3529556412f73c3bfdec10a2d9c"
 dependencies = [
  "ash",
  "egui",
@@ -3977,7 +3978,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4424,9 +4425,9 @@ dependencies = [
 
 [[package]]
 name = "stubbing"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce89129cd9ce0aa55612130f980f1f10003e4409c2f069d8109eaf12f64700f7"
+checksum = "58be041bba3960ddf55d83224dac2a91630f0271214a1986be6beb2a3c054f45"
 dependencies = [
  "facet",
  "iced-x86",
@@ -4511,10 +4512,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4524,7 +4525,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5863,7 +5864,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xur"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ariadne",
@@ -5890,7 +5891,7 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "strum 0.27.2",
  "xur-span",
@@ -5898,7 +5899,7 @@ dependencies = [
 
 [[package]]
 name = "xur-bytecode"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "xur-ast",
  "xur-errors",
@@ -5909,7 +5910,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -5917,7 +5918,7 @@ dependencies = [
 
 [[package]]
 name = "xur-jit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cranelift",
  "cranelift-jit",
@@ -5932,7 +5933,7 @@ dependencies = [
 
 [[package]]
 name = "xur-lsp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "facet",
@@ -5954,7 +5955,7 @@ dependencies = [
 
 [[package]]
 name = "xur-macros"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5962,7 +5963,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "strum 0.27.2",
  "thiserror 2.0.21",
@@ -5974,7 +5975,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -5986,7 +5987,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dashmap 6.2.1",
  "facet",
@@ -6000,14 +6001,14 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "strum 0.27.2",
 ]
 
 [[package]]
 name = "xur-std"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -6055,7 +6056,7 @@ dependencies = [
 
 [[package]]
 name = "xur-stub"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ctor",
  "facet",
@@ -6084,7 +6085,7 @@ dependencies = [
 
 [[package]]
 name = "xur-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "facet",
  "xur-ast",
@@ -6097,7 +6098,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "facet",
  "parking_lot",

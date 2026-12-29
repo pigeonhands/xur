@@ -8,27 +8,27 @@ exclude = ["crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
 
 
 [workspace.dependencies]
-xur-ast = { path = "crates/xur-ast", version = "0.2.0" }
-xur-bytecode = { path = "crates/xur-bytecode", version = "0.2.0" }
-xur-errors = { path = "crates/xur-errors", version = "0.2.0" }
-xur-jit = { path = "crates/xur-jit", version = "0.2.0" }
-xur-macros = { path = "crates/xur-macros", version = "0.2.0" }
-xur-parser = { path = "crates/xur-parser", version = "0.2.0" }
-xur-resolve = { path = "crates/xur-resolve", version = "0.2.0" }
-xur-runtime = { path = "crates/xur-runtime", version = "0.2.0" }
-xur-std = { path = "crates/xur-std", version = "0.2.0" }
-xur-vm = { path = "crates/xur-vm", version = "0.2.0" }
-xur-span = { path = "crates/xur-span", version = "0.2.0" }
-xur-lsp = { path = "crates/xur-lsp", version = "0.2.0" }
-xur-types = { path = "crates/xur-types", version = "0.2.0" }
-xur-stub = { path = "xur-stub", version = "0.2.0", default-features = false }
+xur-ast = { path = "crates/xur-ast", version = "0.3.0" }
+xur-bytecode = { path = "crates/xur-bytecode", version = "0.3.0" }
+xur-errors = { path = "crates/xur-errors", version = "0.3.0" }
+xur-jit = { path = "crates/xur-jit", version = "0.3.0" }
+xur-macros = { path = "crates/xur-macros", version = "0.3.0" }
+xur-parser = { path = "crates/xur-parser", version = "0.3.0" }
+xur-resolve = { path = "crates/xur-resolve", version = "0.3.0" }
+xur-runtime = { path = "crates/xur-runtime", version = "0.3.0" }
+xur-std = { path = "crates/xur-std", version = "0.3.0" }
+xur-vm = { path = "crates/xur-vm", version = "0.3.0" }
+xur-span = { path = "crates/xur-span", version = "0.3.0" }
+xur-lsp = { path = "crates/xur-lsp", version = "0.3.0" }
+xur-types = { path = "crates/xur-types", version = "0.3.0" }
+xur-stub = { path = "xur-stub", version = "0.3.0", default-features = false }
 strum = { version = "0.27", features = ["derive"] }
 unicode-ident = "1.0"
 thiserror = "2.0"
@@ -42,21 +42,21 @@ procodile = { version = "0.3.9", default-features = false, features = [
     "inject",
 ] }
 bitflags = "2.13"
-hao = { version = "0.0.26", features = ["reflect"] }
-hao-il2cpp = { version = "0.0.21", features = ["reflect"] }
-hao-runtime = { version = "0.0.23", features = ["reflect"] }
-hao-il2cpp-runtime = { version = "0.0.11", features = ["reflect"] }
-hao-il2cpp-unity = { version = "0.0.12", features = ["reflect"] }
-hao-godot = { version = "0.0.22", features = ["reflect"] }
-hao-vm = { version = "0.0.6" }
-hao-obf = { version = "0.0.6", default-features = false, features = [
+hao = { version = "0.0.27", features = ["reflect"] }
+hao-il2cpp = { version = "0.0.22", features = ["reflect"] }
+hao-runtime = { version = "0.0.24", features = ["reflect"] }
+hao-il2cpp-runtime = { version = "0.0.12", features = ["reflect"] }
+hao-il2cpp-unity = { version = "0.0.13", features = ["reflect"] }
+hao-godot = { version = "0.0.23", features = ["reflect"] }
+hao-vm = { version = "0.0.7" }
+hao-obf = { version = "0.0.7", default-features = false, features = [
     "reflect",
 ] }
-hao-deob = { version = "0.0.6", features = ["reflect"] }
+hao-deob = { version = "0.0.7", features = ["reflect"] }
 native = { version = "0.2" }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
-hooking = "0.10"
+hooking = "0.11"
 iced-x86 = "1.21"
 ureq = "3.0"
 regex = "1.13"

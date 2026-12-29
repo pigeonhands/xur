@@ -28,7 +28,7 @@ functions to compile and supplies the helpers their code calls:
 
 ```toml
 [dependencies]
-xur-vm = { version = "0.2", features = ["jit"] }
+xur-vm = { version = "0.3", features = ["jit"] }
 ```
 
 On its own the crate says what it would do with a function. A `FnSource` hands
